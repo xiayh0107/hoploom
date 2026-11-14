@@ -73,6 +73,8 @@ SECTIONS: list[tuple[str, list[Page]]] = [
                  "Ten minutes from install to a managed fleet."),
             Page(PKG / "docs/installation.md", "installation", "Installation",
                  "Install with pipx, pip, or from a source checkout."),
+            Page(PKG / "docs/dependencies.md", "dependencies", "Dependencies",
+                 "Choose and install local dependencies by feature."),
             Page(PKG / "docs/migration.md", "migration", "Upgrade to Hoploom",
                  "Keep existing hosts, credentials and scripts when upgrading."),
             Page(PKG / "docs/platforms.md", "platforms", "Platforms",

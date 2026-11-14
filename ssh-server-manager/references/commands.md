@@ -8,8 +8,10 @@ package to repair PATH; locate the installed launcher first. See
 ## Setup and UI
 
 ```bash
-./scripts/bootstrap
+./scripts/bootstrap [--dev] [--rebuild] [--installer auto|uv|pip] [--python PATH_OR_UV_VERSION]
 ./scripts/hoploom doctor [--json]
+./scripts/hoploom deps plan [--feature core|mount|mosh|geoip ...] [--json]
+./scripts/hoploom deps install [--feature core|mount|mosh|geoip ...] [--timeout SECONDS] [--json]
 ./scripts/hoploom web [--port PORT] [--no-open --url-file PATH]
 ./scripts/hoploom web --credential ALIAS [--port PORT] [--no-open --url-file PATH]
 ./scripts/hoploom web --status [--json]
@@ -19,6 +21,31 @@ package to repair PATH; locate the installed launcher first. See
 ./scripts/hoploom ui --status [--json]
 ./scripts/hoploom ui --stop [--json]
 ```
+
+`doctor` returns `0` with top-level `ok: true` when required local checks pass;
+required failures return `1`. The `mount`, `mosh`, and `geoip` rows are optional
+(`required: false`): an unavailable capability retains `ok: false` and appears
+in the `warnings` list as a `check`/`message` pair, without failing setup.
+Report those as optional limitations and continue onboarding; install or
+configure them only when needed for the user's requested task.
+Failed dependency rows in `doctor --json` include a `dependency_plan` argv list
+for the corresponding `deps plan` command.
+
+`deps` defaults to core dependencies only. Repeat `--feature` to select more
+than one capability. `plan` is read-only and exits `0` when the plan is
+generated, even if `ready` is false. `install` executes only built-in local
+recipes, skips satisfied dependencies, stops a feature at a manual or failed
+step, and rechecks. It exits `0` only when all selected features are ready;
+otherwise it exits `1`. Invalid arguments exit `2`. Statuses are `ready`,
+`installable`, `needs_attention`, `unsupported`, and `failed`. The per-step
+timeout defaults to 600 seconds and accepts 1–1800. Installer output is not
+echoed because package-index configuration may contain credentials.
+
+These commands do not read the inventory or vault, install remote software, or
+silently modify a global Python. If the full CLI cannot import, run
+`python -m ssh_server_manager.dependencies ...` from the Skill's `scripts/`
+directory. `bootstrap --dev` adds test dependencies; `bootstrap --rebuild`
+archives a broken source `.venv` before creating its replacement.
 
 `web` is the browser-shell entry point; `ui` is a compatibility alias with
 identical options. Both open the bundled modern React UI and share one managed runtime

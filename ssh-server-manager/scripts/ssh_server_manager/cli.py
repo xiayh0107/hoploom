@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 from typing import Any, Sequence
 
-from . import __version__
+from . import __version__, dependencies
 from .application import ApplicationServices, CredentialApplicationService
 from .db import ConflictError, Database, DatabaseError, NotFoundError
 from .geoip import capability as geoip_capability
@@ -189,6 +189,10 @@ def build_parser(prog: str = "hoploom") -> argparse.ArgumentParser:
 
     doctor = commands.add_parser("doctor", help="diagnose local dependencies and storage")
     add_json_option(doctor)
+
+    dependencies.configure_parser(
+        commands.add_parser("deps", help="plan or install local dependencies by feature")
+    )
 
     ui = commands.add_parser("web", aliases=["ui"], help="open the local management UI (ui is a compatibility alias)")
     ui.add_argument("--no-open", action="store_true", help="do not open a browser")
@@ -957,9 +961,9 @@ def run_doctor(database: Database) -> dict[str, Any]:
         "original_config": {"ok": True, "path": str(original_ssh_config_path())},
         "managed_config": {"ok": True, "path": str(managed_ssh_config_path())},
         "agent_skill": skill_link_status(),
-        "mount": mount_capability(),
-        "mosh": mosh_capability(),
-        "geoip": geoip_capability(),
+        "mount": {**mount_capability(), "required": False},
+        "mosh": {**mosh_capability(), "required": False},
+        "geoip": {**geoip_capability(), "required": False},
         "tunnels": _tunnel_health(),
         "audit": _audit_health(),
     }
@@ -973,11 +977,39 @@ def run_doctor(database: Database) -> dict[str, Any]:
             checks[module] = {"ok": True}
         except ImportError:
             checks[module] = {"ok": False, "message": "run scripts/bootstrap"}
-    checks["ok"] = all(item.get("ok", False) for item in checks.values() if isinstance(item, dict))
+    for name in ("ssh", "sftp", "ssh_keygen", "fastapi", "uvicorn", "webauthn", "argon2", "mount", "mosh", "geoip"):
+        if not checks[name]["ok"]:
+            feature = name if name in {"mount", "mosh", "geoip"} else "core"
+            checks[name]["dependency_plan"] = [
+                "hoploom",
+                "deps",
+                "plan",
+                "--feature",
+                feature,
+                "--json",
+            ]
+    checks["warnings"] = [
+        {"check": name, "message": item.get("message", "Optional capability is unavailable")}
+        for name, item in checks.items()
+        if isinstance(item, dict) and not item.get("required", True) and not item.get("ok", False)
+    ]
+    # Optional capabilities keep their real availability without failing setup.
+    # Checks are required by default so new core failures cannot be overlooked.
+    checks["ok"] = all(
+        item.get("ok", False)
+        for item in checks.values()
+        if isinstance(item, dict) and item.get("required", True)
+    )
     return checks
 
 
 def handle(args: argparse.Namespace) -> int:
+    if args.command == "deps":
+        # This branch intentionally precedes Database() so dependency repair
+        # remains usable when local application state is unavailable.
+        result = dependencies.run(args)
+        dependencies.emit_report(result, as_json=args.json)
+        return 0 if result["ok"] else 1
     database = Database()
     services = ApplicationServices(
         database, runner_factory=lambda: SSHRunner(database),

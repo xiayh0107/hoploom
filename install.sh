@@ -60,16 +60,16 @@ python3 "$SOURCE/scripts/bootstrap.py" >/dev/null
 # 3. Install the canonical Skill and both CLI names; migrate owned old links.
 "$SOURCE/.venv/bin/python" "$SOURCE/scripts/install-links.py"
 
-# 4. Health check.
+# 4. Health check. Optional capability warnings do not fail doctor.
 say ""
 say "Running hoploom doctor ..."
 "$SOURCE/scripts/hoploom" doctor || {
-  say "doctor reported issues above — see $SOURCE/docs/installation.md"
+  say "doctor reported failed required checks above — see $SOURCE/docs/installation.md"
   exit 1
 }
 
 say ""
-say "Hoploom is installed and the local health check passed."
+say "Hoploom is installed and the required local health checks passed."
 say ""
 say "If you are an AI agent running this installer, do not stop here:"
 say "  1. Run: $SOURCE/scripts/hoploom server list --json"

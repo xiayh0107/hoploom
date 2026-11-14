@@ -40,7 +40,7 @@ hoploom ui
 ```bash
 git clone https://github.com/xiayh0107/hoploom.git
 cd hoploom/ssh-server-manager
-./scripts/bootstrap        # creates .venv and installs dependencies
+./scripts/bootstrap        # creates .venv and installs runtime dependencies
 ./scripts/hoploom doctor
 ```
 
@@ -53,6 +53,15 @@ scripts\hoploom.cmd doctor
 
 The `scripts/hoploom` launcher prefers the project `.venv` and falls back
 to the system `python3`.
+
+Bootstrap prefers an existing `uv` for virtual-environment creation and
+installation, avoiding `ensurepip`; otherwise it uses the selected
+interpreter's `venv` and `pip`. It always targets this checkout's isolated
+`.venv` and verifies it afterward. Runtime dependencies are the default; use
+`./scripts/bootstrap --dev` when developing or running the Python tests. Use
+`--python PATH` (or a uv version such as `3.13`) for a new environment and
+`--rebuild` to archive a broken `.venv` before creating a replacement. Existing
+environments are reused and not silently deleted.
 
 ## Option C — as an AI Agent Skill (one line)
 
@@ -87,8 +96,22 @@ so agents never keep following stale instructions silently. See
 hoploom doctor --json
 ```
 
-Every check should report `"ok": true`. The most common failure is the
+Top-level `"ok": true` and exit code `0` mean all required local checks passed.
+The optional `mount` (sshfs/FUSE), `mosh`, and `geoip` rows carry
+`"required": false`; missing optional dependencies keep those rows at
+`"ok": false` and appear in `warnings`, but do not fail `doctor` or either
+one-line installer. Install or configure them only if you need those features.
+Required failures still stop installation. A common required failure is the
 vault check on Linux — see [platforms.md](platforms.md#linux).
+
+For structured dependency recovery, start with `hoploom deps plan --json`, then
+run `hoploom deps install --json` for core dependencies. Add `--feature mount`,
+`--feature mosh`, or `--feature geoip` only when that capability is needed.
+The plan distinguishes automatable steps from driver approval, administrator,
+PATH, and local-data steps; installation rechecks availability before reporting
+success. If the main CLI cannot import, use
+`python -m ssh_server_manager.dependencies plan --json` from the Skill's
+`scripts/` directory.
 
 ## Uninstall
 

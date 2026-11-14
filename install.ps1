@@ -44,18 +44,18 @@ if ($LASTEXITCODE -ne 0) { throw "Hoploom dependency installation failed" }
 & (Join-Path $Source ".venv\Scripts\python.exe") (Join-Path $Source "scripts\install-links.py")
 if ($LASTEXITCODE -ne 0) { throw "Could not install Hoploom command and Skill links" }
 
-# 4. Health check.
+# 4. Health check. Optional capability warnings do not fail doctor.
 $Launcher = Join-Path $Source "scripts\hoploom.cmd"
 Write-Host ""
 Write-Host "Running hoploom doctor ..."
 & $Launcher doctor
 if ($LASTEXITCODE -ne 0) {
-    Write-Host "doctor reported issues above - see $Source\docs\installation.md"
+    Write-Host "doctor reported failed required checks above - see $Source\docs\installation.md"
     exit 1
 }
 
 Write-Host ""
-Write-Host "Hoploom is installed and the local health check passed."
+Write-Host "Hoploom is installed and the required local health checks passed."
 Write-Host ""
 Write-Host "If you are an AI agent running this installer, do not stop here:"
 Write-Host "  1. Run: $Launcher server list --json"

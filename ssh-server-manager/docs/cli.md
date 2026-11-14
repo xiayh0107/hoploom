@@ -13,6 +13,8 @@ Errors exit with code `2` and, under `--json`, print
 ```
 hoploom --version
 hoploom doctor [--json]
+hoploom deps plan [--feature core|mount|mosh|geoip ...] [--json]
+hoploom deps install [--feature core|mount|mosh|geoip ...] [--timeout SECONDS] [--json]
 ```
 
 `doctor` checks: hoploom version, platform (and whether connection reuse
@@ -22,7 +24,17 @@ needed by the UI, and the two pieces of local state the newer pages read —
 `tunnels` (runtime directory writable, and whether a process command line can
 actually be read here, which is what separates a live forward from an orphan)
 and `audit` (log path, writability, how many segments exist and how large they
-are, and the rotation threshold). Exit code is `0` only if every check passes.
+are, and the rotation threshold). Top-level `ok` is `true` and exit code is `0`
+when every required check passes; a required failure exits `1`.
+
+The `mount` (sshfs/FUSE), `mosh`, and `geoip` checks describe optional
+capabilities. Their rows carry `required: false` and retain `ok: false` when
+unavailable, with a `check`/`message` entry in the top-level `warnings` list.
+These warnings do not change the overall result or exit code, so a new machine
+can complete installation without these optional dependencies. Other checks
+are required by default. Failed dependency rows include a `dependency_plan`
+argv list for the corresponding `deps plan` command. Install or configure
+optional capabilities as needed.
 
 For agent-driven installation, that exit code means the **local installation**
 is healthy; it is not the end of first-run onboarding and does not prove any
@@ -30,6 +42,24 @@ remote host login works. After a successful `doctor`, an installing agent
 should read `hoploom server list --json`, summarize the real inventory, and
 give the user a few natural-language examples using those aliases. Do not add
 remote tests only for onboarding or turn the handoff into a CLI tutorial.
+
+`deps` manages local dependencies by feature; omitting `--feature` selects
+only `core`. `plan` performs read-only probes and reports platform-specific
+steps with `ready`, `installable`, `needs_attention`, or `unsupported` status.
+It exits `0` when the plan was generated, even if something is missing.
+`install` runs built-in noninteractive recipes, skips ready features, stops a
+feature at a manual or failed step, and probes again. It exits `0` only when
+all selected features are ready; otherwise `1`. Invalid input exits `2`.
+Installer output is suppressed and failures return bounded `error_code` values
+instead of raw package-manager output. Dependency readiness is separate from
+`doctor`'s vault/storage checks and from remote reachability.
+
+When CLI imports are unavailable, use the standard-library entry point from the
+Skill's `scripts/` directory: `python -m ssh_server_manager.dependencies
+plan --json`. Source checkouts use `scripts/bootstrap`, which prefers an
+existing uv, verifies the isolated environment and installs runtime
+dependencies; `--dev` adds test dependencies and `--rebuild` preserves a
+broken environment before replacing it.
 
 ## Web UI
 

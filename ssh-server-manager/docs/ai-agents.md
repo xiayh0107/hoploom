@@ -68,6 +68,28 @@ Manager, **a successful `hoploom doctor` is not the end of the task**.
 The user may never read this documentation or learn the CLI. Treat the install
 as capability injection and finish with a short first-run handoff.
 
+For dependency failures, begin with `hoploom deps plan --json` and select only
+the capability the user's task needs. Run `hoploom deps install` with the same
+feature flags, then inspect the post-install recheck. Do not guess package
+names, install every optional feature, switch to global pip, or retry an
+unchanged failure. Explain `needs_attention` steps such as driver approval,
+administrator authorization, a local GeoIP file, or a PATH/ownership repair;
+`unsupported` is a platform limitation. If the CLI cannot import, use the
+standard-library `python -m ssh_server_manager.dependencies` entry point from
+the Skill's `scripts/` directory. Source checkouts use `scripts/bootstrap`,
+with `--dev` for tests and `--rebuild` to preserve a broken `.venv`.
+When `doctor --json` reports a failed dependency row, its `dependency_plan`
+field is the machine-readable starting command for that row.
+
+Use the top-level `doctor` `ok` and exit code for local readiness. `mount`,
+`mosh`, and `geoip` are optional checks (`required: false`); unavailability
+remains `ok: false` in those rows and is summarized in `warnings`, but does not
+fail `doctor` or the installers. Mention optional limitations briefly and
+continue onboarding. Do not install drivers/packages or request a GeoIP file
+just to make every row green; configure these features when the user's task
+needs them. Required failures still need to be resolved before calling the
+local installation healthy.
+
 After `doctor` succeeds:
 
 1. Run `hoploom server list --json` once and inspect the current local

@@ -40,6 +40,20 @@ still needs to support MCP. Secret entry remains in the human's UI or terminal.
   is incomplete. For a genuinely new CLI installation use `pipx install
   hoploom` (or `uv tool install hoploom`). Never install the unrelated PyPI
   package `serverctl`. There is no `sshsm` binary.
+- For dependency problems, use `hoploom deps plan --json` first. The default
+  `core` plan repairs the local Python/OpenSSH prerequisites; select
+  `--feature mount`, `--feature mosh`, or `--feature geoip` only when the task
+  needs that capability. Read the returned `status`, `steps`, and `notes`, then
+  run `hoploom deps install` with the same feature flags during the user's
+  installation request. The backend owns the recipes: do not invent package
+  names, install every optional feature, switch to global pip, or retry an
+  unchanged failure. Installation rechecks the result; a child package
+  manager exiting zero is not proof that a feature is ready.
+- Treat `needs_attention` as a concrete human/environment step (driver approval,
+  administrator authorization, local GeoIP data, or PATH/ownership repair),
+  and `unsupported` as a platform limitation. Installing a local mosh client
+  does not install `mosh-server` or change a host firewall. These commands are
+  local only and never read the host inventory or vault.
 - Start every host task with `hoploom server list --json` and match the
   user's wording to an alias; users abbreviate aliases or describe hosts in
   other languages.
@@ -70,6 +84,13 @@ still needs to support MCP. Secret entry remains in the human's UI or terminal.
 Do not treat a successful `hoploom doctor` as the end of an installation or
 configuration task. Installation is capability injection; onboarding is
 complete only when the user understands what they can now ask you to do.
+
+The top-level `doctor` `ok` and exit code reflect required local checks.
+`mount`, `mosh`, and `geoip` are optional: their rows have `required: false`,
+and unavailable capabilities keep `ok: false` with details in `warnings`
+without failing the installation. Mention these briefly and continue onboarding
+when required checks pass. Install or configure optional capabilities only when
+needed for the user's requested task, not just to make every row green.
 
 After `doctor` succeeds:
 
@@ -107,7 +128,15 @@ this skill directory:
 ./scripts/hoploom ui
 ```
 
-If the launcher reports missing dependencies, run `./scripts/bootstrap` once. Read `references/commands.md` for the complete command surface.
+If CLI imports fail, run the standard-library recovery entry point from this
+Skill's `scripts/` directory: `python -m ssh_server_manager.dependencies plan
+--json`, then `... install --json`. A source checkout can use
+`./scripts/bootstrap`; it prefers an existing `uv`, installs runtime
+dependencies only, and verifies the isolated `.venv`. Use `--dev` for tests,
+`--installer uv --python 3.13` to select a new interpreter, and `--rebuild` to
+preserve a broken `.venv` before creating a replacement. Existing environments
+are not silently deleted. Read `references/commands.md` for the complete
+command surface.
 Use `references/troubleshooting.md` when a UI port, remote command, file stream,
 or externally published service behaves unexpectedly.
 
