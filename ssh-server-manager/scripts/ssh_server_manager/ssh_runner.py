@@ -19,15 +19,16 @@ from typing import Any, Callable, Sequence
 from .askpass import HOST_KEY_CONFIRM_ENV
 from .db import Database, NotFoundError, utc_now
 from .host_metadata import sanitize_facts, sanitize_text
-from .paths import runtime_dir
+from .paths import plugin_stage_dir, runtime_dir
 from .process_args import literal_config_args
 from .probe_metadata import collect_probe_metadata, connection_diagnostics
 from .ssh_config import render_config
 from .validation import ValidationError, validate_remote_path
 from .remote_files import (
-    LIST_SCRIPT, MAX_LIST_BYTES, MAX_METADATA_BYTES, METADATA_PREFIX, METADATA_SCRIPT,
+    LIST_SCRIPT, MAX_LIST_BYTES, MAX_METADATA_BYTES, MAX_SLICE_STDOUT_BYTES,
+    METADATA_PREFIX, METADATA_SCRIPT, SLICE_SCRIPT,
     clean_remote_text, file_error_code, normalize_metadata, parse_listing_document,
-    run_metadata_command, validate_web_file_path,
+    parse_slice_document, run_metadata_command, validate_web_file_path,
 )
 from .remote_listing import ListingRoute
 from .transfer_control import Cancelled, DeadlineExceeded, read_position, run_stoppable
@@ -1101,6 +1102,209 @@ class SSHRunner:
             "local_path": str(destination),
             "bytes": downloaded_size,
             "latency_ms": latency,
+        }
+
+    def _remote_file_slice_probe(
+        self,
+        server: dict[str, Any],
+        remote_path: str,
+        *,
+        mode: str,
+        offset: int,
+        max_bytes: int,
+        timeout: int,
+        reuse: int,
+    ) -> dict[str, Any] | None:
+        """Read a bounded byte slice over SSH python3 without touching shell quoting."""
+        request_json = json.dumps(
+            {"path": remote_path, "mode": mode, "offset": offset, "max_bytes": max_bytes},
+            ensure_ascii=True,
+        )
+        command = self._base_command(server, timeout=timeout, reuse=reuse)
+        command[-1:-1] = ["-T", "-o", "StrictHostKeyChecking=yes", "-o", "NumberOfPasswordPrompts=1"]
+        command.append("python3 -c " + shlex.quote(SLICE_SCRIPT))
+        try:
+            result, exceeded = run_metadata_command(
+                command, request=request_json, env=self._environment(server), timeout=timeout + 5,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise FileOperationError("remote file slice probe timed out", "timeout") from exc
+        except OSError:
+            return None
+        if exceeded or result.returncode != 0 or len(result.stdout) > MAX_SLICE_STDOUT_BYTES:
+            return None
+        return parse_slice_document(result.stdout)
+
+    def read_file_slice(
+        self,
+        identifier: str,
+        remote_path: str,
+        *,
+        mode: str = "head",
+        offset: int = 0,
+        max_bytes: int = 262_144,
+        stage_limit: int = 10 * 1024 * 1024,
+        fallback_stage: bool = True,
+        timeout: int = 20,
+        reuse: int = 300,
+        cancel: threading.Event | None = None,
+    ) -> dict[str, Any]:
+        """Read a bounded head/tail/range slice with dual-channel SFTP fallback.
+
+        Priority channel: controlled remote Python probe whose lstat size/uid/gid
+        must match the authoritative SFTP metadata (preventing SFTP-chroot vs
+        shell namespace mismatches).
+        Fallback channel: pure SFTP read-only download when the file is within
+        ``stage_limit``; oversized files on SFTP-only hosts fail explicitly with
+        ``range_unsupported_on_sftp_only_host`` rather than silently downloading.
+        """
+        remote = validate_web_file_path(remote_path)
+        if mode not in {"head", "tail", "range"}:
+            raise ValidationError("slice mode must be head, tail, or range")
+        if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
+            raise ValidationError("slice offset must be a nonnegative integer")
+        if not isinstance(max_bytes, int) or isinstance(max_bytes, bool) or max_bytes < 1:
+            raise ValidationError("slice max_bytes must be a positive integer")
+        if cancel is not None and cancel.is_set():
+            raise _canceled()
+
+        server = self.database.get_server(identifier)
+        metadata = self.stat_file(identifier, remote, timeout=min(timeout, 12), reuse=reuse, follow_symlinks=True)
+        if metadata["type"] != "file":
+            raise FileOperationError("remote preview target must be a regular file", "permission_denied")
+        if cancel is not None and cancel.is_set():
+            raise _canceled()
+
+        sftp_size = int(metadata["size"])
+        sftp_uid = metadata.get("uid")
+        sftp_gid = metadata.get("gid")
+
+        # Channel 1: controlled remote slice probe verified against SFTP metadata.
+        probe_path = metadata.get("path") or remote
+        probed = self._remote_file_slice_probe(
+            server,
+            probe_path,
+            mode=mode,
+            offset=offset,
+            max_bytes=max_bytes,
+            timeout=timeout,
+            reuse=reuse,
+        )
+        if probed and probed.get("ok") is True:
+            namespace_agrees = (
+                probed["size"] == sftp_size
+                and (sftp_uid is None or probed["uid"] is None or probed["uid"] == sftp_uid)
+                and (sftp_gid is None or probed["gid"] is None or probed["gid"] == sftp_gid)
+            )
+            if namespace_agrees:
+                return {
+                    "data": probed["data"],
+                    "offset": probed["offset"],
+                    "truncated": bool(probed["truncated"]),
+                    "metadata": metadata,
+                    "channel": "remote_slice",
+                    "notice": None,
+                }
+
+        if cancel is not None and cancel.is_set():
+            raise _canceled()
+
+        # Channel 2: pure SFTP read-only staging fallback (bounded by stage_limit).
+        if not fallback_stage or sftp_size > stage_limit:
+            raise FileOperationError(
+                f"remote byte slicing is unavailable on this host and the file ({sftp_size} bytes) "
+                f"exceeds the {stage_limit} byte SFTP-only preview staging limit",
+                "range_unsupported_on_sftp_only_host",
+            )
+
+        temp_stage = plugin_stage_dir(f"slice-{uuid.uuid4().hex}")
+        try:
+            staged = self.stage_readonly_file(
+                identifier,
+                remote,
+                temp_stage,
+                max_bytes=stage_limit,
+                timeout=timeout,
+                reuse=reuse,
+                cancel=cancel,
+                pre_stat=metadata,
+            )
+            staged_file = Path(staged["local_path"])
+            with staged_file.open("rb") as handle:
+                if mode == "tail":
+                    start_offset = max(0, sftp_size - max_bytes)
+                elif mode == "range":
+                    start_offset = min(offset, sftp_size)
+                else:
+                    start_offset = 0
+                if start_offset:
+                    handle.seek(start_offset)
+                data = handle.read(max_bytes)
+            truncated = (start_offset > 0) or (start_offset + len(data) < sftp_size)
+            return {
+                "data": data,
+                "offset": start_offset,
+                "truncated": truncated,
+                "metadata": metadata,
+                "channel": "sftp_stage_fallback",
+                "notice": "Remote slice probe unavailable or namespace differed; preview loaded via bounded read-only SFTP staging.",
+            }
+        finally:
+            shutil.rmtree(temp_stage, ignore_errors=True)
+
+    def stage_readonly_file(
+        self,
+        identifier: str,
+        remote_path: str,
+        stage_dir: Path,
+        *,
+        max_bytes: int = 10 * 1024 * 1024,
+        timeout: int = 30,
+        reuse: int = 300,
+        cancel: threading.Event | None = None,
+        pre_stat: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Download one remote file via SFTP into a private read-only staging file."""
+        remote = validate_web_file_path(remote_path)
+        metadata = pre_stat or self.stat_file(
+            identifier, remote, timeout=min(timeout, 12), reuse=reuse, follow_symlinks=True
+        )
+        if metadata["type"] != "file":
+            raise FileOperationError("remote preview target must be a regular file", "permission_denied")
+        if metadata["size"] > max_bytes:
+            raise FileOperationError(
+                f"file ({metadata['size']} bytes) exceeds the preview limit ({max_bytes} bytes); use hoploom get instead",
+                "too_large",
+            )
+        if cancel is not None and cancel.is_set():
+            raise _canceled()
+        name = posixpath.basename(remote) or "staged-file"
+        safe_name = "".join(ch if ch.isalnum() or ch in {".", "_", "-"} else "_" for ch in name)[:120] or "staged-file"
+        destination = Path(stage_dir) / safe_name
+        result = self.download(
+            identifier,
+            remote,
+            destination,
+            timeout=timeout,
+            reuse=reuse,
+            stream=False,
+            max_bytes=max_bytes,
+            cancel=cancel,
+        )
+        try:
+            if os.name == "nt":
+                destination.chmod(stat.S_IREAD)
+            else:
+                destination.chmod(stat.S_IRUSR)
+        except OSError:
+            pass
+        return {
+            "alias": result["alias"],
+            "remote_path": remote,
+            "local_path": str(destination),
+            "bytes": result["bytes"],
+            "metadata": metadata,
+            "latency_ms": result["latency_ms"],
         }
 
     def upload(

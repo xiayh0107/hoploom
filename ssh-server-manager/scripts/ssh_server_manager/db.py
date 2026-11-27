@@ -38,12 +38,16 @@ from .validation import (
     validate_path_note,
     validate_saved_remote_path,
     path_label_key,
+    plugin_key_norm,
+    validate_plugin_config,
+    validate_plugin_key,
+    validate_plugin_version,
     validate_server_note,
     validate_username,
 )
 
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 SERVER_CONTEXTS_SETTING = "server_contexts"
 SSH_CONFIG_SOURCES_SETTING = "ssh_config_import_sources"
 
@@ -361,6 +365,37 @@ class Database:
                     PRAGMA user_version = 8;
                 """)
                 version = 8
+            if version == 8:
+                self._execute_schema(connection, """
+                    CREATE TABLE IF NOT EXISTS plugins (
+                        id TEXT PRIMARY KEY,
+                        plugin_key TEXT NOT NULL COLLATE NOCASE UNIQUE,
+                        name TEXT NOT NULL,
+                        version TEXT NOT NULL,
+                        tier TEXT NOT NULL CHECK(tier IN ('declarative', 'python_script')),
+                        origin TEXT NOT NULL CHECK(origin IN ('builtin', 'official', 'workspace', 'draft')),
+                        lifecycle TEXT NOT NULL CHECK(lifecycle IN ('active', 'draft', 'disabled', 'expired')),
+                        root_path TEXT,
+                        content_sha256 TEXT,
+                        approved_sha256 TEXT,
+                        manifest_json TEXT NOT NULL,
+                        expires_at TEXT,
+                        last_used_at TEXT,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    );
+                    CREATE TABLE IF NOT EXISTS server_plugins (
+                        server_id TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+                        plugin_id TEXT NOT NULL REFERENCES plugins(id) ON DELETE RESTRICT,
+                        config_json TEXT NOT NULL DEFAULT '{}',
+                        created_at TEXT NOT NULL,
+                        PRIMARY KEY (server_id, plugin_id)
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_server_plugins_plugin ON server_plugins(plugin_id);
+                    CREATE INDEX IF NOT EXISTS idx_plugins_origin_lifecycle ON plugins(origin, lifecycle);
+                    PRAGMA user_version = 9;
+                """)
+                version = 9
         if is_new and os.name != "nt":
             self.path.chmod(stat.S_IRUSR | stat.S_IWUSR)
 
@@ -1921,3 +1956,506 @@ class Database:
                 "UPDATE webauthn_credentials SET sign_count = ?, updated_at = ? WHERE credential_id = ?",
                 (sign_count, utc_now(), credential_id),
             )
+
+    # --- plugins & server_plugins (Schema 9) ----------------------------------------
+
+    def _plugin_servers_map(self, connection: sqlite3.Connection) -> dict[str, list[dict[str, Any]]]:
+        rows = connection.execute(
+            """
+            SELECT sp.plugin_id, sp.config_json, s.id AS server_id, s.alias AS alias
+            FROM server_plugins sp
+            JOIN servers s ON s.id = sp.server_id
+            ORDER BY s.alias COLLATE NOCASE
+            """
+        ).fetchall()
+        mapping: dict[str, list[dict[str, Any]]] = {}
+        for row in rows:
+            try:
+                config = json.loads(row["config_json"] or "{}")
+            except ValueError:
+                config = {}
+            mapping.setdefault(row["plugin_id"], []).append(
+                {"id": row["server_id"], "alias": row["alias"], "config": config}
+            )
+        return mapping
+
+    @staticmethod
+    def _plugin_dict(row: sqlite3.Row, servers: list[dict[str, Any]]) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "plugin_key": row["plugin_key"],
+            "name": row["name"],
+            "version": row["version"],
+            "tier": row["tier"],
+            "origin": row["origin"],
+            "lifecycle": row["lifecycle"],
+            "root_path": row["root_path"],
+            "content_sha256": row["content_sha256"],
+            "approved_sha256": row["approved_sha256"],
+            "manifest": json.loads(row["manifest_json"]),
+            "expires_at": row["expires_at"],
+            "last_used_at": row["last_used_at"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+            "servers": servers,
+        }
+
+    def _find_plugin_row(self, connection: sqlite3.Connection, identifier: str) -> sqlite3.Row:
+        text = str(identifier).strip()
+        row = connection.execute(
+            "SELECT * FROM plugins WHERE id = ? OR plugin_key = ? COLLATE NOCASE",
+            (text, text),
+        ).fetchone()
+        if not row:
+            raise NotFoundError(f"plugin not found: {identifier}")
+        return row
+
+    def list_plugins(
+        self,
+        server_identifier: str | None = None,
+        *,
+        origin: str | None = None,
+        lifecycle: str | None = None,
+    ) -> list[dict[str, Any]]:
+        with closing(self.connect()) as connection, connection:
+            servers_map = self._plugin_servers_map(connection)
+            clauses: list[str] = []
+            params: list[Any] = []
+            if server_identifier is not None:
+                server = self._find_server_row(connection, str(server_identifier))
+                sql = """
+                    SELECT p.* FROM plugins p
+                    JOIN server_plugins sp ON sp.plugin_id = p.id
+                    WHERE sp.server_id = ?
+                """
+                params.append(server["id"])
+            else:
+                sql = "SELECT p.* FROM plugins p WHERE 1 = 1"
+            if origin is not None:
+                clauses.append("p.origin = ?")
+                params.append(origin)
+            if lifecycle is not None:
+                clauses.append("p.lifecycle = ?")
+                params.append(lifecycle)
+            if clauses:
+                sql += " AND " + " AND ".join(clauses)
+            sql += " ORDER BY p.origin, p.plugin_key COLLATE NOCASE"
+            rows = connection.execute(sql, params).fetchall()
+            return [self._plugin_dict(row, servers_map.get(row["id"], [])) for row in rows]
+
+    def get_plugin(self, identifier: str) -> dict[str, Any]:
+        with closing(self.connect()) as connection, connection:
+            row = self._find_plugin_row(connection, identifier)
+            servers_map = self._plugin_servers_map(connection)
+            return self._plugin_dict(row, servers_map.get(row["id"], []))
+
+    def create_plugin(
+        self,
+        *,
+        plugin_key: str,
+        name: str,
+        version: str,
+        tier: str,
+        origin: str,
+        lifecycle: str,
+        manifest: dict[str, Any],
+        root_path: str | None = None,
+        content_sha256: str | None = None,
+        approved_sha256: str | None = None,
+        expires_at: str | None = None,
+        server_identifiers: list[str] | None = None,
+        plugin_id: str | None = None,
+    ) -> dict[str, Any]:
+        key = validate_plugin_key(plugin_key)
+        ver = validate_plugin_version(version)
+        identifier = plugin_id or str(uuid.uuid4())
+        now = utc_now()
+        manifest_json = json.dumps(manifest, ensure_ascii=False, sort_keys=True)
+        try:
+            with self.transaction() as connection:
+                servers = self._resolve_server_rows(connection, server_identifiers or [])
+                connection.execute(
+                    """
+                    INSERT INTO plugins
+                    (id, plugin_key, name, version, tier, origin, lifecycle, root_path,
+                     content_sha256, approved_sha256, manifest_json, expires_at, last_used_at,
+                     created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+                    """,
+                    (
+                        identifier,
+                        key,
+                        name.strip(),
+                        ver,
+                        tier,
+                        origin,
+                        lifecycle,
+                        root_path,
+                        content_sha256,
+                        approved_sha256,
+                        manifest_json,
+                        expires_at,
+                        now,
+                        now,
+                    ),
+                )
+                if servers:
+                    connection.executemany(
+                        "INSERT INTO server_plugins(server_id, plugin_id, config_json, created_at) VALUES (?, ?, '{}', ?)",
+                        [(server["id"], identifier, now) for server in servers],
+                    )
+        except sqlite3.IntegrityError as exc:
+            raise ConflictError(f"plugin already exists: {key}") from exc
+        return self.get_plugin(identifier)
+
+    def upsert_plugin(
+        self,
+        *,
+        plugin_key: str,
+        name: str,
+        version: str,
+        tier: str,
+        origin: str,
+        lifecycle: str,
+        manifest: dict[str, Any],
+        root_path: str | None = None,
+        content_sha256: str | None = None,
+        expires_at: str | None = None,
+    ) -> dict[str, Any]:
+        """Insert or update metadata without clobbering human approval or disabled state."""
+        key = validate_plugin_key(plugin_key)
+        ver = validate_plugin_version(version)
+        manifest_json = json.dumps(manifest, ensure_ascii=False, sort_keys=True)
+        now = utc_now()
+        with self.transaction() as connection:
+            existing = connection.execute(
+                "SELECT * FROM plugins WHERE plugin_key = ? COLLATE NOCASE", (key,)
+            ).fetchone()
+            if existing is None:
+                identifier = str(uuid.uuid4())
+                connection.execute(
+                    """
+                    INSERT INTO plugins
+                    (id, plugin_key, name, version, tier, origin, lifecycle, root_path,
+                     content_sha256, approved_sha256, manifest_json, expires_at, last_used_at,
+                     created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, ?, ?)
+                    """,
+                    (
+                        identifier,
+                        key,
+                        name.strip(),
+                        ver,
+                        tier,
+                        origin,
+                        lifecycle,
+                        root_path,
+                        content_sha256,
+                        manifest_json,
+                        expires_at,
+                        now,
+                        now,
+                    ),
+                )
+            else:
+                identifier = existing["id"]
+                keep_lifecycle = existing["lifecycle"] if existing["lifecycle"] == "disabled" else lifecycle
+                keep_expires = existing["expires_at"] if expires_at is None and existing["origin"] == "draft" else expires_at
+                connection.execute(
+                    """
+                    UPDATE plugins
+                    SET name = ?, version = ?, tier = ?, origin = ?, lifecycle = ?,
+                        root_path = ?, content_sha256 = ?, manifest_json = ?,
+                        expires_at = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        name.strip(),
+                        ver,
+                        tier,
+                        origin,
+                        keep_lifecycle,
+                        root_path,
+                        content_sha256,
+                        manifest_json,
+                        keep_expires,
+                        now,
+                        identifier,
+                    ),
+                )
+        return self.get_plugin(identifier)
+
+    def approve_plugin(
+        self,
+        identifier: str,
+        *,
+        approved_sha256: str,
+        content_sha256: str | None = None,
+        manifest: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        with self.transaction() as connection:
+            row = self._find_plugin_row(connection, identifier)
+            now = utc_now()
+            manifest_json = (
+                json.dumps(manifest, ensure_ascii=False, sort_keys=True)
+                if manifest is not None
+                else row["manifest_json"]
+            )
+            connection.execute(
+                """
+                UPDATE plugins
+                SET approved_sha256 = ?, content_sha256 = ?, manifest_json = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    approved_sha256,
+                    content_sha256 or approved_sha256,
+                    manifest_json,
+                    now,
+                    row["id"],
+                ),
+            )
+        return self.get_plugin(row["id"])
+
+    def update_plugin_state(
+        self,
+        identifier: str,
+        *,
+        lifecycle: str | None = None,
+        origin: str | None = None,
+        root_path: str | None = None,
+        clear_expires_at: bool = False,
+        expires_at: str | None = None,
+        content_sha256: str | None = None,
+        approved_sha256: str | None = None,
+        clear_approved_sha256: bool = False,
+        manifest: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        with self.transaction() as connection:
+            row = self._find_plugin_row(connection, identifier)
+            next_lifecycle = lifecycle if lifecycle is not None else row["lifecycle"]
+            next_origin = origin if origin is not None else row["origin"]
+            next_root = root_path if root_path is not None else row["root_path"]
+            next_expires = None if clear_expires_at else (expires_at if expires_at is not None else row["expires_at"])
+            next_content = content_sha256 if content_sha256 is not None else row["content_sha256"]
+            next_approved = (
+                None
+                if clear_approved_sha256
+                else (approved_sha256 if approved_sha256 is not None else row["approved_sha256"])
+            )
+            next_manifest = (
+                json.dumps(manifest, ensure_ascii=False, sort_keys=True)
+                if manifest is not None
+                else row["manifest_json"]
+            )
+            connection.execute(
+                """
+                UPDATE plugins
+                SET lifecycle = ?, origin = ?, root_path = ?, expires_at = ?,
+                    content_sha256 = ?, approved_sha256 = ?, manifest_json = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    next_lifecycle,
+                    next_origin,
+                    next_root,
+                    next_expires,
+                    next_content,
+                    next_approved,
+                    next_manifest,
+                    utc_now(),
+                    row["id"],
+                ),
+            )
+        return self.get_plugin(row["id"])
+
+    def touch_plugin_used(self, identifier: str) -> None:
+        try:
+            with self.transaction() as connection:
+                row = self._find_plugin_row(connection, identifier)
+                connection.execute(
+                    "UPDATE plugins SET last_used_at = ? WHERE id = ?",
+                    (utc_now(), row["id"]),
+                )
+        except DatabaseError:
+            pass
+
+    def delete_plugin(self, identifier: str, *, detach_servers: bool = False) -> dict[str, Any]:
+        with self.transaction() as connection:
+            row = self._find_plugin_row(connection, identifier)
+            servers_map = self._plugin_servers_map(connection)
+            record = self._plugin_dict(row, servers_map.get(row["id"], []))
+            if record["servers"] and not detach_servers:
+                aliases = ", ".join(server["alias"] for server in record["servers"])
+                raise ConflictError(
+                    f"plugin {record['plugin_key']!r} is still attached to hosts: {aliases}; detach them first"
+                )
+            if detach_servers:
+                connection.execute("DELETE FROM server_plugins WHERE plugin_id = ?", (row["id"],))
+            connection.execute("DELETE FROM plugins WHERE id = ?", (row["id"],))
+        return record
+
+    def attach_plugin(
+        self,
+        plugin_identifier: str,
+        server_identifiers: list[str],
+        *,
+        config: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        cleaned_config = validate_plugin_config(config)
+        config_json = json.dumps(cleaned_config, ensure_ascii=False, sort_keys=True)
+        now = utc_now()
+        with self.transaction() as connection:
+            row = self._find_plugin_row(connection, plugin_identifier)
+            servers = self._resolve_server_rows(connection, server_identifiers)
+            for server in servers:
+                connection.execute(
+                    """
+                    INSERT INTO server_plugins(server_id, plugin_id, config_json, created_at)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(server_id, plugin_id) DO UPDATE SET config_json = excluded.config_json
+                    """,
+                    (server["id"], row["id"], config_json, now),
+                )
+        return self.get_plugin(row["id"])
+
+    def detach_plugin(self, plugin_identifier: str, server_identifiers: list[str]) -> dict[str, Any]:
+        with self.transaction() as connection:
+            row = self._find_plugin_row(connection, plugin_identifier)
+            servers = self._resolve_server_rows(connection, server_identifiers)
+            connection.executemany(
+                "DELETE FROM server_plugins WHERE server_id = ? AND plugin_id = ?",
+                [(server["id"], row["id"]) for server in servers],
+            )
+        return self.get_plugin(row["id"])
+
+    def set_plugin_servers(
+        self, plugin_identifier: str, server_identifiers: list[str]
+    ) -> dict[str, Any]:
+        now = utc_now()
+        with self.transaction() as connection:
+            row = self._find_plugin_row(connection, plugin_identifier)
+            servers = self._resolve_server_rows(connection, server_identifiers)
+            existing_configs = {
+                entry["server_id"]: entry["config_json"]
+                for entry in connection.execute(
+                    "SELECT server_id, config_json FROM server_plugins WHERE plugin_id = ?",
+                    (row["id"],),
+                ).fetchall()
+            }
+            connection.execute("DELETE FROM server_plugins WHERE plugin_id = ?", (row["id"],))
+            if servers:
+                connection.executemany(
+                    "INSERT INTO server_plugins(server_id, plugin_id, config_json, created_at) VALUES (?, ?, ?, ?)",
+                    [(server["id"], row["id"], existing_configs.get(server["id"], "{}"), now) for server in servers],
+                )
+        return self.get_plugin(row["id"])
+
+    def set_server_plugins(
+        self,
+        server_identifier: str,
+        plugin_identifiers: list[str],
+        *,
+        configs: dict[str, dict[str, Any]] | None = None,
+    ) -> list[dict[str, Any]]:
+        now = utc_now()
+        normalized_configs: dict[str, str] = {}
+        if configs:
+            for key, value in configs.items():
+                normalized_configs[plugin_key_norm(key)] = json.dumps(
+                    validate_plugin_config(value), ensure_ascii=False, sort_keys=True
+                )
+        with self.transaction() as connection:
+            server = self._find_server_row(connection, str(server_identifier))
+            existing_configs = {
+                entry["plugin_id"]: entry["config_json"]
+                for entry in connection.execute(
+                    "SELECT plugin_id, config_json FROM server_plugins WHERE server_id = ?",
+                    (server["id"],),
+                ).fetchall()
+            }
+            seen: set[str] = set()
+            resolved: list[sqlite3.Row] = []
+            for item in plugin_identifiers:
+                plugin_row = self._find_plugin_row(connection, str(item))
+                if plugin_row["id"] not in seen:
+                    seen.add(plugin_row["id"])
+                    resolved.append(plugin_row)
+            connection.execute("DELETE FROM server_plugins WHERE server_id = ?", (server["id"],))
+            if resolved:
+                connection.executemany(
+                    "INSERT INTO server_plugins(server_id, plugin_id, config_json, created_at) VALUES (?, ?, ?, ?)",
+                    [
+                        (
+                            server["id"],
+                            plugin_row["id"],
+                            normalized_configs.get(
+                                plugin_row["plugin_key"].casefold(),
+                                existing_configs.get(plugin_row["id"], "{}"),
+                            ),
+                            now,
+                        )
+                        for plugin_row in resolved
+                    ],
+                )
+        return self.list_plugins(server["id"])
+
+    def get_server_plugin_config(self, server_identifier: str, plugin_identifier: str) -> dict[str, Any]:
+        with closing(self.connect()) as connection, connection:
+            server = self._find_server_row(connection, str(server_identifier))
+            plugin = self._find_plugin_row(connection, str(plugin_identifier))
+            row = connection.execute(
+                "SELECT config_json FROM server_plugins WHERE server_id = ? AND plugin_id = ?",
+                (server["id"], plugin["id"]),
+            ).fetchone()
+            if row is None:
+                return {}
+            try:
+                return json.loads(row["config_json"] or "{}")
+            except ValueError:
+                return {}
+
+    def expire_stale_drafts(self, now_iso: str | None = None) -> list[dict[str, Any]]:
+        cutoff = now_iso or utc_now()
+        with self.transaction() as connection:
+            rows = connection.execute(
+                """
+                SELECT id FROM plugins
+                WHERE origin = 'draft' AND lifecycle = 'draft'
+                  AND expires_at IS NOT NULL AND expires_at <= ?
+                """,
+                (cutoff,),
+            ).fetchall()
+            if not rows:
+                return []
+            ids = [row["id"] for row in rows]
+            connection.executemany(
+                "UPDATE plugins SET lifecycle = 'expired', updated_at = ? WHERE id = ?",
+                [(cutoff, identifier) for identifier in ids],
+            )
+            servers_map = self._plugin_servers_map(connection)
+            updated = [
+                self._plugin_dict(self._find_plugin_row(connection, identifier), servers_map.get(identifier, []))
+                for identifier in ids
+            ]
+        return updated
+
+    def prune_drafts(self, *, include_all: bool = False, now_iso: str | None = None) -> list[dict[str, Any]]:
+        self.expire_stale_drafts(now_iso=now_iso)
+        with self.transaction() as connection:
+            if include_all:
+                rows = connection.execute(
+                    "SELECT * FROM plugins WHERE origin = 'draft'"
+                ).fetchall()
+            else:
+                rows = connection.execute(
+                    "SELECT * FROM plugins WHERE origin = 'draft' AND lifecycle = 'expired'"
+                ).fetchall()
+            if not rows:
+                return []
+            servers_map = self._plugin_servers_map(connection)
+            pruned = [self._plugin_dict(row, servers_map.get(row["id"], [])) for row in rows]
+            ids = [(row["id"],) for row in rows]
+            connection.executemany("DELETE FROM server_plugins WHERE plugin_id = ?", ids)
+            connection.executemany("DELETE FROM plugins WHERE id = ?", ids)
+        return pruned

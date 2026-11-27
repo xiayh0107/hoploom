@@ -302,6 +302,61 @@ refuse symlinks when the target size cannot be verified. These HTTP options add
 no CLI commands or flags: CLI transfers have no web size cap, and CLI `put`
 retains its existing remote-replacement behavior.
 
+## File preview
+
+```bash
+./scripts/hoploom preview ALIAS:REMOTE [--plugin KEY] [--operation OP] [--max-bytes BYTES] [--json]
+```
+
+Preview a remote file through the matching `file.previewer` plugin without
+downloading the whole file. When `--plugin` is omitted, Hoploom resolves the
+highest-priority ready previewer matching the filename/extension (falling back
+to `official.preview-text` or `official.preview-media`). `--operation` selects
+an alternate operation (such as `tail` on `official.preview-text`) and
+`--max-bytes` bounds the read; on SFTP-only/jailed hosts, files exceeding the
+safe staging limit fail explicitly with `range_unsupported_on_sftp_only_host`.
+
+## Plugins
+
+```bash
+./scripts/hoploom plugin list [--server ALIAS] [--origin builtin|official|workspace|draft] [--no-drafts] [--json]
+./scripts/hoploom plugin show KEY [--json]
+./scripts/hoploom plugin discover [--no-register] [--json]
+./scripts/hoploom plugin catalog [--json]
+./scripts/hoploom plugin install KEY [--json]
+./scripts/hoploom plugin resolve [--server ALIAS ...] [--file NAME] [--size BYTES] [--mime TYPE] [--capability CAP] [--json]
+./scripts/hoploom plugin draft KEY [--name NAME] [--description TEXT] [--tier declarative|python_script]
+  [--capability CAP] [--operation ID] [--title TITLE] [--argv ARG ...] [--parser PARSER]
+  [--delimiter DELIM] [--column COL ...] [--ext EXT ...] [--manifest-file PATH] [--script-file PATH]
+  [--dep PKG ...] [--ttl-days N] [--json]
+./scripts/hoploom plugin verify KEY [--json]
+./scripts/hoploom plugin approve KEY [--sha256 HASH] [--yes] [--json]
+./scripts/hoploom plugin promote KEY [--json]
+./scripts/hoploom plugin attach KEY SERVER [SERVER ...] [--config JSON] [--json]
+./scripts/hoploom plugin detach KEY SERVER [SERVER ...] [--json]
+./scripts/hoploom plugin enable KEY [--json]
+./scripts/hoploom plugin disable KEY [--json]
+./scripts/hoploom plugin remove KEY [--delete-files] [--yes] [--json]
+./scripts/hoploom plugin run ALIAS KEY [--operation ID] [--param KEY=VALUE ...] [--allow-mutating] [--json]
+./scripts/hoploom plugin deps-plan KEY [--json]
+./scripts/hoploom plugin deps-install KEY [--timeout SECONDS] [--json]
+./scripts/hoploom plugin prune-drafts [--all] [--json]
+./scripts/hoploom plugin export [--output PATH] [--json]
+./scripts/hoploom plugin import [FILE|-] [--apply] [--overwrite] [--json]
+```
+
+`list`, `show`, `discover`, `catalog`, and `resolve` are strictly local and
+never contact remote hosts or the vault. `draft` stages a plugin under
+`<SSM_DATA_DIR>/plugins/drafts/` with a default 7-day TTL; `verify` checks
+manifest schema, limits, and Tier B static AST warnings; `approve` locks a
+Tier B plugin to its current directory SHA-256 (any later edit invalidates
+approval); `promote` moves a verified (and, for Tier B, approved) draft into
+active state. `deps-plan` and `deps-install` manage per-plugin isolated Python
+environments under `<SSM_DATA_DIR>/plugins/envs/` using `uv` with a
+`venv + pip` fallback. `plugin export` / `plugin import` use the separate
+`hoploom.plugins.export` v1 format and never auto-approve Tier B plugins on
+import.
+
 ## Mounting
 
 ```bash
@@ -406,8 +461,11 @@ custom command must support MCP; old `serverctl 0.7.0` does not.
 ```
 
 Only for clients that cannot read this Skill. Read-only unless `--allow-remote`
-(adds `test_host`) and `--allow-exec` with at least one `--allow-command` glob
-(adds `run_command`, argv-only). There is no reveal tool and no secret in any
+(adds `test_host`, `preview_file`, `invoke_plugin`) and `--allow-exec` with at
+least one `--allow-command` glob (adds `run_command`, argv-only, and enables
+read-only `ssh_exec` plugin operations matching the allowlist). `resolve_plugins`
+is included in the default local read-only set. Mutating plugin operations are
+always refused over MCP. There is no reveal tool and no secret in any
 result. `mcp tools` lists what a policy exposes before you wire up a client, and
 every acting call is audited under actor `mcp`. Do not start it in a terminal a
 human is using for anything else: stdout is the protocol channel.

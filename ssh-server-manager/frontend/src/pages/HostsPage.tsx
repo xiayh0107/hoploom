@@ -1,10 +1,12 @@
-import {Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode} from 'react';
+import {Fragment, lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode} from 'react';
 import {api, json, segment} from '../api';
 import {useDialogState, usePreference, useResource} from '../hooks';
-import type {Credential, Diagnosis, Host, HostRoute, ImportPreview, RuntimeInfo, SavedPath, Skill, TestResult, Workspace} from '../types';
+import type {Credential, Diagnosis, Host, HostRoute, ImportPreview, PluginSummary, PluginViewResponse, RuntimeInfo, SavedPath, Skill, TestResult, Workspace} from '../types';
 import {CredentialEditor} from './CredentialsPage';
 import {usePreviewObservation} from './usePreviewObservation';
 import {Badge, Button, EmptyState, ErrorNotice, Field, Icon, KeyHint, Modal, PageHeader, formatDate, relativeTime} from '../ui';
+
+const PluginBlockRenderer = lazy(() => import('../components/PluginBlockRenderer'));
 
 type Props = {hosts: Host[]; credentials: Credential[]; runtime: RuntimeInfo; onRefresh: () => Promise<void>; hash: string; onCreateCredential: (done: (credential: Credential) => void) => void};
 export function statusLabel(host: Host) {return host.last_test_status === 'ok' ? `OK${host.last_test_latency_ms == null ? '' : ` · ${host.last_test_latency_ms} ms`}` : host.last_test_status === 'failed' ? host.last_test_error_code?.replaceAll('-', ' ') || 'Failed' : 'Never checked';}
@@ -353,7 +355,20 @@ function PreviewMeter({label, icon, loading, value, percent, note}: {label: stri
 
 function HostDetails({host, hosts, onClose, onRefresh, onEdit, onCheck, onObserve, onDiagnose, onFiles, onCopy, onTags, busy}: {host: Host; hosts: Host[]; credentials: Credential[]; onClose: () => void; onRefresh: () => Promise<void>; onEdit: () => void; onCheck: () => void; onObserve: () => void; onDiagnose: () => void; onFiles: () => void; onCopy: () => void; onTags: () => void; busy: boolean}) {
   const {data: workspace,error: workspaceError,reload} = useResource<Workspace>(`/hosts/${segment(host.id)}/workspace`), {data: route,error: routeError,reload:reloadRoute} = useResource<HostRoute>(`/hosts/${segment(host.id)}/route`);
-  const [notes,setNotes] = useState(host.notes), [error,setError] = useState<unknown>(), [saving,setSaving] = useState(false), [binding,setBinding] = useDialogState('host-skills',false), [addingPath,setAddingPath] = useState(false), [pathLabel,setPathLabel] = useState(''), [pathValue,setPathValue] = useState('');
+  const [notes,setNotes] = useState(host.notes), [error,setError] = useState<unknown>(), [saving,setSaving] = useState(false), [binding,setBinding] = useDialogState('host-skills',false), [bindingPlugins,setBindingPlugins] = useDialogState('host-plugins',false), [addingPath,setAddingPath] = useState(false), [pathLabel,setPathLabel] = useState(''), [pathValue,setPathValue] = useState('');
+  const [serviceRun,setServiceRun] = useState<{pluginKey: string; operation: string; loading: boolean; response?: PluginViewResponse; error?: unknown} | null>(null);
+  const serviceController = useRef<AbortController | null>(null);
+  useEffect(() => () => {serviceController.current?.abort();}, []);
+  const invokeService = (plugin: PluginSummary, operationId: string) => {
+    serviceController.current?.abort();
+    const controller = new AbortController();
+    serviceController.current = controller;
+    setServiceRun({pluginKey: plugin.plugin_key, operation: operationId, loading: true});
+    api<PluginViewResponse>(`/hosts/${segment(host.id)}/plugins/${segment(plugin.plugin_key)}/invoke`, {...json('POST', {operation: operationId, params: {}}), signal: controller.signal})
+      .then(response => {if (!controller.signal.aborted) setServiceRun({pluginKey: plugin.plugin_key, operation: operationId, loading: false, response});})
+      .catch(reason => {if (!controller.signal.aborted) setServiceRun({pluginKey: plugin.plugin_key, operation: operationId, loading: false, error: reason});});
+  };
+  const servicePlugins = (workspace?.plugins || []).filter(plugin => !plugin.capabilities.every(c => c === 'file.previewer'));
   const ref = useRef<HTMLElement>(null), close = useRef(onClose); close.current = onClose;
   useEffect(() => {const previous = document.activeElement as HTMLElement | null;ref.current?.focus();const key = (e: KeyboardEvent) => {if (e.key === 'Escape' && !document.querySelector('.modal-backdrop')) close.current(); if (e.key === 'Tab' && !document.querySelector('.modal-backdrop')) {const nodes = [...ref.current!.querySelectorAll<HTMLElement>('button:not([disabled]),a[href],input,textarea,select')];const first=nodes[0],last=nodes.at(-1);if(e.shiftKey&&(document.activeElement===first||document.activeElement===ref.current)){e.preventDefault();last?.focus();}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first?.focus();}}};document.addEventListener('keydown',key);return () => {document.removeEventListener('keydown',key);previous?.isConnected&&previous.focus();};}, []);
   const observedRevision=useRef(host.updated_at);
@@ -415,13 +430,38 @@ function HostDetails({host, hosts, onClose, onRefresh, onEdit, onCheck, onObserv
         <div className="dir-list">{workspace?.paths.map(path => <div className="dir-row" key={path.id}><div><strong>{path.label}</strong><small className="mono">{path.path}</small></div><div className="dir-actions"><a href={`#/files/${segment(host.id)}?path=${segment(path.path)}`}>Open</a><Button variant="ghost" aria-label={`Delete saved directory ${path.label}`} disabled={saving} onClick={() => void perform(() => api(`/hosts/${segment(host.id)}/paths/${segment(path.id)}`,json('DELETE')))}><Icon name="close" size={13}/></Button></div></div>)}{!workspace?.paths.length && <p className="muted">No saved directories yet.</p>}</div>
         {addingPath && <div className="dir-form"><Field label="Directory label"><input value={pathLabel} onChange={e=>setPathLabel(e.target.value)}/></Field><Field label="Remote path"><input value={pathValue} onChange={e=>setPathValue(e.target.value)}/></Field><Button disabled={saving||!pathLabel||!pathValue} onClick={()=>void perform(async()=>{await api(`/hosts/${segment(host.id)}/paths`,json('POST',{label:pathLabel,path:pathValue}));setAddingPath(false);setPathLabel('');setPathValue('');})}>Save directory</Button></div>}
       </section>
+      <section className="drawer-card host-services-card"><div className="section-head"><h3 className="section-heading"><Icon name="plugins" size={14}/>Services{servicePlugins.length ? ` · ${servicePlugins.length}` : ''}</h3><Button variant="ghost" onClick={() => setBindingPlugins(true)}>Manage</Button></div>
+        {servicePlugins.length ? <div className="host-services-list">{servicePlugins.map(plugin => <div className="host-service-row" key={plugin.id}>
+          <div className="host-service-info"><strong>{plugin.name}</strong><small className="mono muted">{plugin.plugin_key}</small></div>
+          <div className="actions">{plugin.operations.map(op => <Button key={op.id} disabled={saving || serviceRun?.loading || plugin.status !== 'ready'} onClick={() => invokeService(plugin, op.id)}>{op.title}</Button>)}</div>
+        </div>)}</div> : <p className="muted">No service plugins attached. Attach GPU, Docker, Slurm, systemd, or Web UI tunnel plugins to run explicit checks here.</p>}
+        {serviceRun && <div className="host-service-output">
+          <div className="plugin-block-head">
+            <span className="mono muted">{serviceRun.pluginKey} · {serviceRun.operation}</span>
+            <div className="actions">
+              {serviceRun.loading ? <Button variant="ghost" onClick={() => {serviceController.current?.abort(); setServiceRun(null);}}>Cancel</Button> : <Button variant="ghost" onClick={() => setServiceRun(null)}>Dismiss</Button>}
+            </div>
+          </div>
+          <ErrorNotice error={serviceRun.error}/>
+          {serviceRun.loading && <p className="muted" role="status">Running service operation…</p>}
+          {!serviceRun.loading && serviceRun.response && <Suspense fallback={<p className="muted">Rendering output…</p>}><PluginBlockRenderer blocks={serviceRun.response.blocks}/></Suspense>}
+        </div>}
+      </section>
       <div className="notes-skills">
         <section className="notes-column drawer-card"><h3 className="section-heading"><Icon name="edit" size={14}/>Notes</h3><Field label="Host notes"><textarea value={notes} onChange={e=>setNotes(e.target.value)}/></Field><div className="notes-actions"><Button disabled={saving||notes===host.notes} onClick={()=>void perform(()=>api(`/hosts/${segment(host.id)}/notes`,json('PUT',{mode:'set',text:notes})))}>Save notes</Button><Button disabled={saving||!host.notes} onClick={()=>void perform(async()=>{await api(`/hosts/${segment(host.id)}/notes`,json('PUT',{mode:'clear',text:''}));setNotes('');})}>Clear</Button></div></section>
         <section className="skills-column drawer-card"><div className="section-head"><h3 className="section-heading"><Icon name="skills" size={14}/>Skills{workspace?.skills.length ? ` · ${workspace.skills.length}` : ''}</h3><Button variant="ghost" onClick={()=>setBinding(true)}>Attach</Button></div><div className="skill-badges">{workspace?.skills.map(skill=><span className="skill-badge" key={skill.id}><span className="status-dot ok"/>{skill.name}</span>)}{!workspace?.skills.length && <p className="muted">No skills attached.</p>}</div></section>
       </div>
     </div>
     {binding&&<SkillPicker host={host} current={workspace?.skills || []} onClose={()=>setBinding(false)} onSaved={async()=>{reload();setBinding(false);}}/>}
+    {bindingPlugins&&<PluginPicker host={host} current={workspace?.plugins || []} onClose={()=>setBindingPlugins(false)} onSaved={async()=>{reload();setBindingPlugins(false);}}/>}
   </aside></>;
+}
+
+function PluginPicker({host,current,onClose,onSaved}:{host:Host;current:PluginSummary[];onClose:()=>void;onSaved:()=>Promise<void>}) {
+  const {data:plugins,error:loadError}=useResource<PluginSummary[]>('/plugins');
+  const eligible=(plugins||[]).filter(plugin=>!plugin.capabilities.every(c=>c==='file.previewer'));
+  const [ids,setIds]=useState(new Set(current.map(p=>p.id))),[error,setError]=useState<unknown>(),[busy,setBusy]=useState(false);
+  return <Modal title={`Services for ${host.alias}`} onClose={onClose}><ErrorNotice error={error||loadError}/><div className="checklist">{eligible.map(plugin=><label key={plugin.id}><input type="checkbox" checked={ids.has(plugin.id)} onChange={e=>setIds(previous=>{const next=new Set(previous);e.target.checked?next.add(plugin.id):next.delete(plugin.id);return next;})}/><span><strong>{plugin.name}</strong> <span className="mono muted">{plugin.plugin_key}</span></span></label>)}</div><p className="muted">Attaching a service plugin adds its buttons to this host without contacting the server.</p><div className="modal-footer"><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={busy} onClick={()=>{setBusy(true);void api(`/hosts/${segment(host.id)}/plugins`,json('PUT',{plugin_ids:[...ids]})).then(onSaved).catch(setError).finally(()=>setBusy(false));}}>Save bindings</Button></div></Modal>;
 }
 
 function SkillPicker({host,current,onClose,onSaved}:{host:Host;current:Skill[];onClose:()=>void;onSaved:()=>Promise<void>}) {

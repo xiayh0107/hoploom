@@ -362,3 +362,113 @@ def parse_listing_document(stdout: str) -> tuple[str, list[dict[str, Any]], int,
         entries.sort(key=lambda item: (item["type"] != "directory", item["name"].casefold()))
         return directory, entries, max(unparsed, 0), document.get("truncated") is True
     return None
+
+
+SLICE_PREFIX = "__ssm_slice__="
+MAX_SLICE_STDOUT_BYTES = 16 * 1024 * 1024
+
+# Bounded remote byte-slice reader for explicit file previews.
+# Takes JSON over stdin (never shell-interpolating filenames), verifies the
+# target is a regular file (never following symlinks), reports lstat size/uid/gid
+# so the caller can cross-check against authoritative SFTP metadata, and emits
+# base64 bytes for the requested head, tail, or offset range.
+SLICE_SCRIPT = r'''
+import base64, datetime, errno, json, os, stat, sys
+def error(exc):
+    return {errno.ENOENT: 'not_found', errno.ENOTDIR: 'not_a_directory',
+            errno.EACCES: 'permission_denied', errno.EPERM: 'permission_denied'}.get(exc.errno, 'unreachable')
+try:
+    req = json.loads(sys.stdin.read(65536))
+    path = req['path']
+    if path == '~' or path.startswith('~/'):
+        path = os.path.expanduser(path)
+    mode = req.get('mode', 'head')
+    offset = int(req.get('offset', 0))
+    max_bytes = int(req.get('max_bytes', 262144))
+    if offset < 0 or max_bytes < 1 or max_bytes > 10 * 1024 * 1024:
+        raise ValueError('invalid slice bounds')
+    info = os.lstat(path)
+    if stat.S_ISLNK(info.st_mode):
+        result = {'ok': False, 'error_code': 'permission_denied', 'message': 'symlinks are not sliced'}
+    elif not stat.S_ISREG(info.st_mode):
+        result = {'ok': False, 'error_code': 'permission_denied', 'message': 'target is not a regular file'}
+    else:
+        size = info.st_size
+        if mode == 'tail':
+            start = max(0, size - max_bytes)
+        elif mode == 'range':
+            start = min(offset, size)
+        else:
+            start = 0
+        with open(path, 'rb') as handle:
+            if start:
+                handle.seek(start)
+            data = handle.read(max_bytes)
+        truncated = (start > 0) or (start + len(data) < size)
+        result = {
+            'ok': True,
+            'type': 'file',
+            'size': size,
+            'uid': info.st_uid,
+            'gid': info.st_gid,
+            'modified_at': datetime.datetime.fromtimestamp(info.st_mtime, datetime.timezone.utc).isoformat(),
+            'offset': start,
+            'read_bytes': len(data),
+            'truncated': truncated,
+            'data_b64': base64.b64encode(data).decode('ascii'),
+        }
+except OSError as exc:
+    result = {'ok': False, 'error_code': error(exc)}
+except (KeyError, ValueError, TypeError, OverflowError):
+    result = {'ok': False, 'error_code': 'unreachable'}
+print('__ssm_slice__=' + json.dumps(result, ensure_ascii=True, separators=(',', ':')))
+'''
+
+
+def parse_slice_document(stdout: str) -> dict[str, Any] | None:
+    """Parse one ``SLICE_SCRIPT`` response document, or None when unusable."""
+    import base64
+
+    for line in reversed(stdout.splitlines()):
+        if not line.startswith(SLICE_PREFIX):
+            continue
+        try:
+            doc = json.loads(line[len(SLICE_PREFIX) :])
+        except (ValueError, TypeError):
+            return None
+        if not isinstance(doc, dict):
+            return None
+        if doc.get("ok") is False:
+            return {"ok": False, "error_code": str(doc.get("error_code") or "unreachable")}
+        if doc.get("ok") is not True or doc.get("type") != "file":
+            return None
+        size = doc.get("size")
+        offset = doc.get("offset")
+        b64 = doc.get("data_b64")
+        if (
+            not isinstance(size, int)
+            or isinstance(size, bool)
+            or size < 0
+            or not isinstance(offset, int)
+            or isinstance(offset, bool)
+            or offset < 0
+            or not isinstance(b64, str)
+        ):
+            return None
+        try:
+            raw = base64.b64decode(b64.encode("ascii"), validate=True)
+        except Exception:
+            return None
+        uid = doc.get("uid")
+        gid = doc.get("gid")
+        return {
+            "ok": True,
+            "type": "file",
+            "size": size,
+            "uid": uid if isinstance(uid, int) and not isinstance(uid, bool) and uid >= 0 else None,
+            "gid": gid if isinstance(gid, int) and not isinstance(gid, bool) and gid >= 0 else None,
+            "offset": offset,
+            "truncated": bool(doc.get("truncated", False)),
+            "data": raw,
+        }
+    return None

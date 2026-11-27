@@ -24,6 +24,17 @@ MAX_PATH_LABEL_LENGTH = 60
 MAX_PATH_NOTE_LENGTH = 500
 MAX_TUNNEL_NAME_LENGTH = 60
 MAX_TUNNEL_NOTE_LENGTH = 500
+PLUGIN_KEY_RE = re.compile(r"^[a-z][a-z0-9_-]{1,30}\.[a-z][a-z0-9_-]{1,62}$")
+PLUGIN_VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$")
+PLUGIN_OPERATION_ID_RE = re.compile(r"^[a-z][a-z0-9_-]{0,62}$")
+PLUGIN_SECRET_KEY_RE = re.compile(
+    r"(?i)(?:^|[_.-])(password|passwd|passphrase|secret|token|api[-_]?key|apikey|"
+    r"private[-_]?key|credential|credentials|authorization|auth[-_]?header)(?:$|[_.-])"
+)
+MAX_PLUGIN_CONFIG_KEYS = 64
+MAX_PLUGIN_CONFIG_BYTES = 16 * 1024
+MAX_PLUGIN_GLOB_LENGTH = 128
+MAX_PLUGIN_PREVIEW_BYTES = 20 * 1024 * 1024
 NOTE_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 CASE_INSENSITIVE_SKILL_FILENAMES = os.name == "nt"
 
@@ -437,3 +448,108 @@ def format_forward_spec(entry: Mapping[str, Any]) -> str:
     remote_host = str(entry["remote_host"])
     remote = f"[{remote_host}]" if ":" in remote_host else remote_host
     return f"{bind}:{entry['bind_port']}:{remote}:{entry['remote_port']}"
+
+
+# --- plugins ----------------------------------------------------------------------
+
+
+def validate_plugin_key(value: str) -> str:
+    text = str(value).strip()
+    if not PLUGIN_KEY_RE.fullmatch(text):
+        raise ValidationError(
+            "plugin key must follow '<namespace>.<slug>' using lowercase letters, digits, '_' or '-'"
+        )
+    return text
+
+
+def plugin_key_norm(value: str) -> str:
+    return validate_plugin_key(value).casefold()
+
+
+def validate_plugin_version(value: str) -> str:
+    text = str(value).strip()
+    if not PLUGIN_VERSION_RE.fullmatch(text) or len(text) > 64:
+        raise ValidationError("plugin version must be a semantic version such as '0.1.0'")
+    return text
+
+
+def validate_plugin_operation_id(value: str) -> str:
+    text = str(value).strip()
+    if not PLUGIN_OPERATION_ID_RE.fullmatch(text):
+        raise ValidationError(
+            "plugin operation id must be 1-63 lowercase letters, digits, '_' or '-'"
+        )
+    return text
+
+
+def validate_plugin_glob(value: str) -> str:
+    text = str(value).strip()
+    if (
+        not text
+        or len(text) > MAX_PLUGIN_GLOB_LENGTH
+        or CONTROL_RE.search(text)
+        or ".." in text
+        or "/" in text
+        or "\\" in text
+    ):
+        raise ValidationError(
+            f"plugin filename pattern must be 1-{MAX_PLUGIN_GLOB_LENGTH} printable characters without paths"
+        )
+    return text
+
+
+def validate_plugin_max_bytes(value: int | str, *, upper: int = MAX_PLUGIN_PREVIEW_BYTES) -> int:
+    if isinstance(value, bool):
+        raise ValidationError("max_bytes must be a positive integer")
+    try:
+        size = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValidationError("max_bytes must be a positive integer") from exc
+    if not 1 <= size <= upper:
+        raise ValidationError(f"max_bytes must be between 1 and {upper}")
+    return size
+
+
+def _check_config_value(value: Any, *, depth: int = 0) -> Any:
+    if depth > 6:
+        raise ValidationError("plugin configuration nesting is too deep")
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, str):
+        if len(value) > 4096 or NOTE_CONTROL_RE.search(value):
+            raise ValidationError("plugin configuration strings must be printable and at most 4096 characters")
+        return value
+    if isinstance(value, list):
+        if len(value) > 100:
+            raise ValidationError("plugin configuration lists may contain at most 100 items")
+        return [_check_config_value(item, depth=depth + 1) for item in value]
+    if isinstance(value, Mapping):
+        if len(value) > MAX_PLUGIN_CONFIG_KEYS:
+            raise ValidationError(f"plugin configuration may contain at most {MAX_PLUGIN_CONFIG_KEYS} keys")
+        cleaned: dict[str, Any] = {}
+        for raw_key, item in value.items():
+            if not isinstance(raw_key, str) or not raw_key.strip() or len(raw_key) > 64 or CONTROL_RE.search(raw_key):
+                raise ValidationError("plugin configuration keys must be 1-64 printable characters")
+            key = raw_key.strip()
+            if PLUGIN_SECRET_KEY_RE.search(key):
+                raise ValidationError(
+                    f"plugin configuration key {key!r} looks like a secret; store secrets in the OS vault, never in plugin config"
+                )
+            cleaned[key] = _check_config_value(item, depth=depth + 1)
+        return cleaned
+    raise ValidationError("plugin configuration must contain JSON-compatible values only")
+
+
+def validate_plugin_config(value: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Validate non-sensitive host-level plugin parameter overrides."""
+    import json
+
+    if value is None:
+        return {}
+    if not isinstance(value, Mapping):
+        raise ValidationError("plugin configuration must be an object")
+    cleaned = _check_config_value(value, depth=0)
+    encoded = json.dumps(cleaned, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    if len(encoded) > MAX_PLUGIN_CONFIG_BYTES:
+        raise ValidationError(f"plugin configuration must be at most {MAX_PLUGIN_CONFIG_BYTES} bytes")
+    return cleaned

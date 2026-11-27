@@ -34,6 +34,8 @@ from . import __version__, audit
 from .application import ApplicationServices
 from .db import Database, DatabaseError
 from .paths import managed_ssh_config_path
+from .plugin_manifest import PluginError, find_operation
+from .plugin_runtime import render_argv, validate_operation_params
 from .validation import ValidationError
 
 PROTOCOL_VERSION = "2025-06-18"
@@ -136,9 +138,35 @@ READ_TOOLS: list[dict[str, Any]] = [
         "name": "runtime_capabilities",
         "description": (
             "Report which tools and capabilities this machine offers (mount, mosh, "
-            "session logging) and whether remote and exec tools are enabled."
+            "session logging, plugins) and whether remote and exec tools are enabled."
         ),
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
+        "name": "resolve_plugins",
+        "description": (
+            "Resolve local file-preview and host-service plugins matching target hosts "
+            "and/or a remote filename, including operation schemas and approval status. "
+            "Contacts no host and reads no secret."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "hosts": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "optional server aliases or ids",
+                },
+                "filename": {"type": "string", "description": "optional remote filename or path"},
+                "size_bytes": {"type": "integer", "minimum": 0},
+                "mime_type": {"type": "string"},
+                "capability": {
+                    "type": "string",
+                    "enum": ["file.previewer", "host.service", "host.probe", "workflow.action"],
+                },
+            },
+            "additionalProperties": False,
+        },
     },
 ]
 
@@ -156,6 +184,44 @@ REMOTE_TOOLS: list[dict[str, Any]] = [
                 "timeout": {"type": "integer", "minimum": 1, "maximum": 60},
             },
             "required": ["host"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "preview_file",
+        "description": (
+            "Preview a remote regular file using a matched or explicit file.previewer "
+            "plugin, returning bounded Tier 1 ViewBlocks. Requires --allow-remote."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "host": {"type": "string", "description": "alias or id"},
+                "path": {"type": "string", "description": "remote file path"},
+                "plugin": {"type": "string", "description": "optional plugin key or id"},
+                "operation": {"type": "string", "description": "optional operation id"},
+                "max_bytes": {"type": "integer", "minimum": 1, "maximum": 10485760},
+            },
+            "required": ["host", "path"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "invoke_plugin",
+        "description": (
+            "Run a read-only host plugin operation (local_metadata plugins require "
+            "--allow-remote; ssh_exec plugins additionally require --allow-exec and "
+            "a matching --allow-command pattern). Mutating operations are disabled via MCP."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "host": {"type": "string", "description": "alias or id"},
+                "plugin": {"type": "string", "description": "plugin key or id"},
+                "operation": {"type": "string", "description": "optional operation id"},
+                "params": {"type": "object", "description": "optional validated operation parameters"},
+            },
+            "required": ["host", "plugin"],
             "additionalProperties": False,
         },
     },
@@ -263,7 +329,7 @@ class McpServer:
             if is_notification:
                 return None
             return _error(request_id, -32602, str(exc))
-        except (ValidationError, DatabaseError) as exc:
+        except (ValidationError, DatabaseError, PluginError) as exc:
             if is_notification:
                 return None
             return _error(request_id, -32602, str(exc))
@@ -326,9 +392,12 @@ class McpServer:
             "host_skills": self._host_skills,
             "list_tunnels": self._list_tunnels,
             "runtime_capabilities": self._runtime_capabilities,
+            "resolve_plugins": self._resolve_plugins,
         }
         if self.policy.allow_remote:
             handlers["test_host"] = self._test_host
+            handlers["preview_file"] = self._preview_file
+            handlers["invoke_plugin"] = self._invoke_plugin
         if self.policy.allow_exec:
             handlers["run_command"] = self._run_command
         return handlers
@@ -392,9 +461,86 @@ class McpServer:
             "remote_tools": self.policy.allow_remote,
             "exec_tools": self.policy.allow_exec,
             "allowed_commands": list(self.policy.allow_commands),
+            "plugins": True,
+            "file_preview": True,
         }
 
+    def _resolve_plugins(self, arguments: dict[str, Any]) -> Any:
+        raw_hosts = arguments.get("hosts")
+        hosts: list[str] | None = None
+        if raw_hosts is not None:
+            if not isinstance(raw_hosts, list) or not all(isinstance(item, str) and item.strip() for item in raw_hosts):
+                raise ToolError("'hosts' must be an array of non-empty host aliases")
+            hosts = [item.strip() for item in raw_hosts]
+        size_bytes = arguments.get("size_bytes")
+        if size_bytes is not None and (not isinstance(size_bytes, int) or isinstance(size_bytes, bool) or size_bytes < 0):
+            raise ToolError("'size_bytes' must be a nonnegative integer")
+        return self.services.plugins.resolve(
+            server_identifiers=hosts,
+            filename=_string_or_none(arguments.get("filename")),
+            size_bytes=size_bytes,
+            mime_type=_string_or_none(arguments.get("mime_type")),
+            capability=_string_or_none(arguments.get("capability")),
+        )
+
     # --- acting tools ---------------------------------------------------------------
+
+    def _preview_file(self, arguments: dict[str, Any]) -> Any:
+        host = _required_host(arguments)
+        path = _string_or_none(arguments.get("path"))
+        if not path:
+            raise ToolError("'path' is required")
+        max_bytes = arguments.get("max_bytes")
+        if max_bytes is not None:
+            max_bytes = _bounded_int(max_bytes, default=262_144, maximum=10 * 1024 * 1024)
+        return self.services.plugins.preview_file(
+            host,
+            path,
+            plugin_identifier=_string_or_none(arguments.get("plugin")),
+            operation_id=_string_or_none(arguments.get("operation")),
+            max_bytes=max_bytes,
+            actor="mcp",
+        )
+
+    def _invoke_plugin(self, arguments: dict[str, Any]) -> Any:
+        host = _required_host(arguments)
+        plugin_key = _string_or_none(arguments.get("plugin"))
+        if not plugin_key:
+            raise ToolError("'plugin' is required")
+        operation_id = _string_or_none(arguments.get("operation"))
+        params = arguments.get("params")
+        if params is None:
+            params = {}
+        if not isinstance(params, dict):
+            raise ToolError("'params' must be an object")
+
+        # Enforce MCP policy before executing any plugin operation:
+        # 1. Mutating operations are never callable through MCP.
+        # 2. ssh_exec plugins must pass the exact same --allow-exec + --allow-command allowlist.
+        detail = self.services.plugins.get(plugin_key)
+        manifest = detail["manifest"]
+        _cap, operation = find_operation(manifest, operation_id)
+        if operation.get("mutating"):
+            raise ToolError(
+                "mutating plugin operations are disabled through MCP; use the local CLI or UI"
+            )
+        data_source = operation["data_source"]
+        if data_source["kind"] == "ssh_exec":
+            resolved_params = validate_operation_params(operation, params)
+            rendered_argv = render_argv(data_source["argv"], resolved_params)
+            if not self.policy.command_allowed(rendered_argv):
+                raise ToolError(
+                    "this plugin's remote command is not permitted by MCP policy; start the server "
+                    "with --allow-exec and --allow-command covering it"
+                )
+        return self.services.plugins.invoke(
+            host,
+            plugin_key,
+            operation_id=operation["id"],
+            params=params,
+            actor="mcp",
+            allow_mutating=False,
+        )
 
     def _test_host(self, arguments: dict[str, Any]) -> Any:
         host = _required_host(arguments)

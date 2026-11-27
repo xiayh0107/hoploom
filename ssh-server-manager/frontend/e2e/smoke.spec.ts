@@ -79,6 +79,19 @@ async function mockApi(page: Page, empty = false, unobserved = false) {
     }
     if (method === 'GET' && parts[0] === 'contexts') return reply(empty ? [] : [{name: 'production', count: hosts.length}]);
     if (method === 'GET' && parts[0] === 'skills') return reply(empty ? [] : [skill]);
+    const gpuPlugin = {
+      id: 'plugin-gpu', plugin_key: 'official.service-gpu', name: 'NVIDIA GPU Telemetry', version: '1.0.0',
+      description: 'Inspect NVIDIA GPUs via nvidia-smi.', tier: 'declarative', origin: 'builtin', lifecycle: 'active',
+      priority: 50, capabilities: ['host.service'],
+      operations: [{id: 'status', title: 'GPU status', description: '', capability: 'host.service', read_only: true, mutating: false, data_source_kind: 'ssh_exec', params_schema: {}}],
+      has_mutating: false, root_path: null, content_sha256: 'deadbeef', approved_sha256: null, needs_approval: false,
+      status: 'ready', status_message: null, python_dependencies: [], env_status: 'ready',
+      expires_at: null, last_used_at: null, created_at: observed, updated_at: observed,
+      servers: [{id: hosts[0].id, alias: hosts[0].alias}],
+    };
+    if (method === 'GET' && parts[0] === 'plugins' && parts.length === 1) return reply(empty ? [] : [gpuPlugin]);
+    if (method === 'GET' && parts[0] === 'plugins' && parts[1] === 'official.service-gpu') return reply({...gpuPlugin, manifest: {}, server_configs: {}, env_plan: null});
+    if (method === 'POST' && parts[0] === 'plugins' && parts[1] === 'resolve') return reply({ok: true, hosts: [], file_matches: [], conflicts: []});
     if (parts[0] === 'hosts') {
       const collect = (current: typeof inventory[number]) => {
         if (current.id === hosts[1].id) return {alias: current.alias, ok: false, latency_ms: 24, error_code: 'timeout', message: 'Remote system probe timed out'};
@@ -91,7 +104,24 @@ async function mockApi(page: Page, empty = false, unobserved = false) {
       }
       const current = inventory.find(value => value.id === parts[1]);
       if (current && method === 'GET' && parts.length === 2) return reply(current);
-      if (current && method === 'GET' && parts[2] === 'workspace') return reply({server: current, host: current, credential, paths, skills: [skill]});
+      if (current && method === 'GET' && parts[2] === 'workspace') return reply({server: current, host: current, credential, paths, skills: [skill], plugins: empty ? [] : [gpuPlugin]});
+      if (current && method === 'POST' && parts[2] === 'files' && parts[3] === 'preview') {
+        const body = request.postDataJSON() as {path: string};
+        return reply({
+          ok: true, plugin_key: 'official.preview-text', plugin_name: 'Text & Code Preview', operation: 'preview',
+          tier: 'declarative', origin: 'builtin', alias: current.alias, remote_path: body.path,
+          summary: '2 line(s)', truncated: false, latency_ms: 14,
+          blocks: [{kind: 'code', title: 'File preview', language: 'markdown', text: '# Fixture README\nHello from preview', line_start: 1, truncated: false}],
+        });
+      }
+      if (current && method === 'POST' && parts[2] === 'plugins' && parts[3] === 'official.service-gpu' && parts[4] === 'invoke') {
+        return reply({
+          ok: true, plugin_key: 'official.service-gpu', plugin_name: 'NVIDIA GPU Telemetry', operation: 'status',
+          tier: 'declarative', origin: 'builtin', alias: current.alias, remote_path: null,
+          summary: '1 row(s)', truncated: false, latency_ms: 19,
+          blocks: [{kind: 'metrics', items: [{label: 'GPUs', value: '2', tone: 'ok'}]}],
+        });
+      }
       if (current && method === 'GET' && parts[2] === 'route') return reply({alias: current.alias, blocked_by: null,
         hops: [...current.proxy_jumps.map(alias => ({alias, external: true})), {alias: current.alias, external: false}]});
       if (current && method === 'POST' && parts[2] === 'test') return reply({alias: current.alias, ok: true,
@@ -640,8 +670,36 @@ test('empty workspace shows useful states across every primary page', async ({pa
   await page.goto('/assets/#/files');
   await expect(page.getByRole('heading', {name: 'No hosts yet', exact: true})).toBeVisible();
   for (const [label, heading] of [['Tags', 'Create your first tag'],
-    ['Skills', 'Bring your host instructions together'], ['Credentials', 'Add your first identity']]) {
+    ['Skills', 'Bring your host instructions together'], ['Plugins', 'Select a plugin'], ['Credentials', 'Add your first identity']]) {
     await nav(page, label).click(); await expect(page.getByRole('heading', {name: heading, exact: true})).toBeVisible();
   }
+  assertClean(state);
+});
+
+test('Plugins hub, host Services card, and explicit file preview work without implicit remote calls', async ({page}) => {
+  const state = await mockApi(page);
+  await page.goto('/assets/');
+  await nav(page, 'Plugins').click();
+  await expect(page.getByRole('heading', {name: 'Plugins', exact: true})).toBeVisible();
+  await expect(page.getByRole('heading', {name: 'NVIDIA GPU Telemetry'})).toBeVisible();
+
+  // Host details Services card renders bound plugins without calling /invoke until clicked.
+  await nav(page, 'Hosts').click();
+  await page.getByRole('button', {name: hosts[0].alias, exact: true}).click();
+  const dialog = page.getByRole('dialog', {name: `Host details ${hosts[0].alias}`});
+  await expect(dialog).toBeVisible();
+  expect(state.requests.some(r => r.path.includes('/invoke'))).toBe(false);
+  await dialog.getByRole('button', {name: 'GPU status'}).click();
+  await expect(dialog.getByText('GPUs')).toBeVisible();
+  await dialog.getByRole('button', {name: 'Close host details'}).click();
+
+  // Files page never calls /files/preview until Preview is explicitly clicked.
+  await page.goto(`/assets/#/files/${encodeURIComponent(hosts[0].id)}`);
+  await expect(page.getByRole('table', {name: 'Remote files'})).toBeVisible();
+  expect(state.requests.some(r => r.path.endsWith('/files/preview'))).toBe(false);
+  await page.getByRole('button', {name: 'Preview README.md'}).click();
+  const drawer = page.getByRole('complementary', {name: 'File preview README.md'});
+  await expect(drawer).toBeVisible();
+  await expect(drawer.getByText('Hello from preview')).toBeVisible();
   assertClean(state);
 });

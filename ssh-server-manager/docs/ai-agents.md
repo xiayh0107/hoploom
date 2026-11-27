@@ -298,6 +298,11 @@ hoploom import inventory.json --apply      # create/update hosts, paths, tunnels
 # credential form (launch in the background; the URL keeps its one-time token)
 hoploom server add web1 --hostname web1.example.com --username deploy --json
 hoploom ui --credential web1
+
+# bounded remote file preview and host service plugins
+hoploom plugin resolve --server gpu-lab --file train.log --json
+hoploom preview gpu-lab:/var/log/train.log --max-bytes 65536 --json
+hoploom plugin run gpu-lab official.service-gpu --json
 ```
 
 Exit codes are meaningful (`exec` mirrors the remote command; `test` and
@@ -361,10 +366,13 @@ What it does not do, by construction:
   value; read tools are built from local metadata.
 - **Structured arguments only.** `run_command` takes an argv array, never a
   shell string, so there is no local shell parsing.
-- **Two switches, both off by default.** `test_host` needs `--allow-remote`;
-  `run_command` needs `--allow-exec` *and* a matching `--allow-command` pattern.
-  `--allow-exec` with no pattern is refused at startup rather than silently
-  enabling nothing.
+- **Two switches, both off by default.** `test_host`, `preview_file`, and
+  `invoke_plugin` need `--allow-remote`; `run_command` (and any `invoke_plugin`
+  operation backed by `ssh_exec`) additionally needs `--allow-exec` *and* a
+  matching `--allow-command` pattern. `resolve_plugins` is local and included
+  in the default read-only set. Mutating plugin operations are always refused
+  through MCP. `--allow-exec` with no pattern is refused at startup rather than
+  silently enabling nothing.
 - **Audited.** Acting calls are recorded with actor `mcp` in the same local
   audit log, so `hoploom audit list` answers "what did the agent do here".
 
@@ -440,3 +448,8 @@ the tool itself:
    the password on the server, and hoploom saves the new one only after a
    fresh login with it succeeds. `credential edit --replace-secret` is the
    local-only fix for a saved copy that was typed wrong.
+7. Never self-approve or execute unapproved Tier B (`python_script`) plugins.
+   Agents may create read-only Tier A (`declarative`) drafts or stage and verify
+   a Tier B draft (`hoploom plugin draft` / `verify`), then ask the human to
+   inspect and approve its SHA-256 hash (`hoploom plugin approve` or the Web
+   **Plugins** view). See [Plugins & Preview](plugins.md).

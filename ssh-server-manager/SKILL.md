@@ -220,6 +220,8 @@ Saved metadata can omit an encrypted key's fingerprint until validation.
 - To record a user or agent observation, use `hoploom server note <alias> --text "..." --append --json`; notes are local metadata and must never contain secrets.
 - To find where a host keeps its files, run `hoploom path resolve <alias> [<alias> ...] --json` before browsing or transferring. It reports the directories the user saved, in one read and without connecting; identical paths across hosts arrive grouped under `applies_to`.
 - To browse a host's files visually, run `hoploom ui`, choose the host under **Files**, and start from its remote home directory.
+- To preview a remote file without downloading the whole file, run `hoploom preview <alias>:/remote/path [--plugin KEY] [--operation OP] [--max-bytes N] --json`. Prefer `preview` over `exec -- cat` for bounded logs, code, media, archives, tabular data, and documents.
+- To check for reusable host service plugins or file previewers before inventing a custom command, run `hoploom plugin resolve --server <alias> [--file NAME] --json`, then execute a ready operation with `hoploom plugin run <alias> <plugin_key> [--operation ID] --json`. For a simple one-off command, prefer plain `hoploom exec`; draft a new plugin (`hoploom plugin draft <key> ...`) only when the user wants a reusable structured view or parser.
 - To copy one file, run `hoploom get <alias>:/remote/path ./local` or `hoploom put ./local <alias>:/remote/path`. Never use `scp`, `rsync`, or `sftp` against a managed host — they cannot see the vault and will prompt or fail.
 - To open a remote directory in a local editor, run `hoploom mount <alias>:/remote/path`. Check the `mount` row of `hoploom doctor` first: mounting needs macFUSE, libfuse, or SSHFS-Win, and if it is missing report that rather than retrying.
 - To open a live shell, hand `hoploom connect <alias>` to the user's own terminal — see **When the user says "connect"** below. Do not run `connect` from an agent tool call.
@@ -382,6 +384,11 @@ test ALIAS --json` confirms the host from your side.
 9. Fail closed on host-skill ambiguity or stale registrations. Never choose
    between same-name paths, silently substitute a missing skill, or reuse a
    skill resolved for a previous host.
+10. Never run or self-approve unapproved Tier B (`python_script`) plugins.
+    Agents may create read-only Tier A (`declarative`) drafts or stage a Tier B
+    draft and run `hoploom plugin verify`, but Tier B execution and promotion
+    always require explicit human approval (`hoploom plugin approve` or the Web
+    UI) pinned to the directory SHA-256. Never store secrets in plugin configs.
 
 ## Managed data
 
@@ -522,3 +529,32 @@ host-bound guidance.
 skill body. A binding does not install a skill or grant remote authority. If
 resolution reports `missing`, `invalid`, or `name_mismatch`, do not borrow
 instructions from another path or host; report the routing failure.
+
+## Modular plugins and remote file preview
+
+Built-in Tier A (`declarative`) plugins cover bounded text and image previews
+(`official.preview-text`, `official.preview-media`) plus common read-only host
+services (`official.service-gpu`, `official.service-docker`,
+`official.service-systemd`, `official.service-slurm`,
+`official.service-webui-tunnel`). Official Tier B (`python_script`) catalog
+plugins (`official.preview-archive`, `official.preview-data`,
+`official.preview-document`) can be installed on demand with
+`hoploom plugin install` and optional isolated environments via
+`hoploom plugin deps-plan` / `deps-install`.
+
+Rules for agents using plugins:
+
+- Use plain `hoploom exec` for quick one-off checks. Reach for
+  `hoploom plugin resolve` / `hoploom plugin run` when a matching service plugin
+  is attached or the user asks for structured telemetry, and reach for
+  `hoploom preview` for bounded remote file inspection.
+- When creating a reusable plugin for a recurring workflow, prefer a read-only
+  Tier A declarative draft (`hoploom plugin draft <key> ...`) with a 7-day
+  default TTL, then validate it with `hoploom plugin verify <key>`.
+- Never attempt to bypass SHA-256 approval for a Tier B `python_script` plugin:
+  hand `hoploom plugin approve <key>` (or the **Plugins** view in `hoploom ui`)
+  to the human so they review the script and approve its exact content hash.
+- In MCP mode, `resolve_plugins` is local and read-only; `preview_file` and
+  `invoke_plugin` require `--allow-remote` (and `ssh_exec` plugins also require
+  `--allow-exec` plus a matching `--allow-command` glob); mutating plugin
+  operations are always refused via MCP.

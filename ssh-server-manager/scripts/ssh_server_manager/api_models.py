@@ -414,6 +414,12 @@ class AuditEvent(BaseModel):
     returncode: int | None = None
     ok: bool | None = None
     error_code: str | None = None
+    plugin_key: str | None = None
+    operation: str | None = None
+    approved_sha256: str | None = None
+    tier: str | None = None
+    origin: str | None = None
+    latency_ms: int | None = None
 
 
 class AuditLog(BaseModel):
@@ -490,6 +496,7 @@ class Workspace(BaseModel):
     credential: Credential | None
     paths: list[SavedPath]
     skills: list[Skill]
+    plugins: list["PluginSummary"] = Field(default_factory=list)
 
 
 class NotesUpdate(RequestModel):
@@ -680,6 +687,8 @@ class Capabilities(BaseModel):
     private_key_validation: bool = True
     local_key_browser: bool = True
     ssh_agent_identities: bool = True
+    plugins: bool = True
+    file_preview: bool = True
 
 
 class RuntimeSession(BaseModel):
@@ -753,7 +762,29 @@ class ErrorResponse(BaseModel):
     ok: Literal[False] = False
     error: str
     message: str
-    error_code: Literal["permission_denied", "not_found", "not_a_directory", "unreachable", "auth_failed", "timeout", "too_large", "exists", "unsupported", "busy", "canceled"] | None = None
+    error_code: Literal[
+        "permission_denied",
+        "not_found",
+        "not_a_directory",
+        "unreachable",
+        "auth_failed",
+        "timeout",
+        "too_large",
+        "exists",
+        "unsupported",
+        "busy",
+        "canceled",
+        "approval_required",
+        "hash_mismatch",
+        "mutating_confirmation_required",
+        "range_unsupported_on_sftp_only_host",
+        "needs_attention",
+        "plugin_disabled",
+        "plugin_expired",
+        "plugin_failed",
+        "invalid_output",
+        "output_too_large",
+    ] | None = None
     existing: FileConflictEntry | None = None
 
 
@@ -806,3 +837,309 @@ class ImportResult(BaseModel):
     skipped: list[str]
     errors: list[ImportIssue]
     warnings: list[ImportWarning] = Field(default_factory=list)
+
+
+# --- Tier 1 declarative ViewBlock discriminated union & plugin DTOs -------------
+
+
+class MetricItem(BaseModel):
+    label: str
+    value: str
+    unit: str | None = None
+    tone: Literal["ok", "warn", "danger", "neutral"] = "neutral"
+
+
+class MetricsBlock(BaseModel):
+    kind: Literal["metrics"]
+    title: str | None = None
+    items: list[MetricItem]
+
+
+class KeyValueItem(BaseModel):
+    key: str
+    value: str
+    mono: bool = False
+
+
+class KeyValueBlock(BaseModel):
+    kind: Literal["key_value"]
+    title: str | None = None
+    items: list[KeyValueItem]
+
+
+class TableBlock(BaseModel):
+    kind: Literal["table"]
+    title: str | None = None
+    columns: list[str]
+    rows: list[list[str]]
+    truncated: bool = False
+    total_rows: int = 0
+
+
+class CodeBlock(BaseModel):
+    kind: Literal["code"]
+    title: str | None = None
+    language: str | None = None
+    text: str
+    line_start: int = 1
+    truncated: bool = False
+
+
+class MarkdownBlock(BaseModel):
+    kind: Literal["markdown"]
+    title: str | None = None
+    text: str
+
+
+class MediaBlock(BaseModel):
+    kind: Literal["media"]
+    title: str | None = None
+    media_type: str
+    bytes_base64: str | None = None
+    filename: str | None = None
+    size_bytes: int | None = None
+    width: int | None = None
+    height: int | None = None
+
+
+class TunnelHintBlock(BaseModel):
+    kind: Literal["tunnel_hint"]
+    title: str | None = None
+    tunnel_name: str | None = None
+    forward: str | None = None
+    local_port: int | None = None
+    remote_host: str | None = None
+    remote_port: int | None = None
+    running: bool = False
+    command: str | None = None
+    note: str | None = None
+
+
+class NoticeBlock(BaseModel):
+    kind: Literal["notice"]
+    title: str | None = None
+    tone: Literal["info", "warn", "danger", "ok"] = "info"
+    message: str
+
+
+ViewBlock = Annotated[
+    MetricsBlock
+    | KeyValueBlock
+    | TableBlock
+    | CodeBlock
+    | MarkdownBlock
+    | MediaBlock
+    | TunnelHintBlock
+    | NoticeBlock,
+    Field(discriminator="kind"),
+]
+
+
+class PluginOperation(BaseModel):
+    id: str
+    title: str
+    description: str = ""
+    capability: Literal["file.previewer", "host.service", "host.probe", "workflow.action"]
+    read_only: bool = True
+    mutating: bool = False
+    data_source_kind: Literal["file_slice", "file_stage", "ssh_exec", "local_metadata"]
+    params_schema: dict[str, Any] = Field(default_factory=dict)
+
+
+class PluginSummary(BaseModel):
+    id: str
+    plugin_key: str
+    name: str
+    version: str
+    description: str
+    tier: Literal["declarative", "python_script"]
+    origin: Literal["builtin", "official", "workspace", "draft"]
+    lifecycle: Literal["active", "draft", "disabled", "expired"]
+    priority: int = 50
+    capabilities: list[Literal["file.previewer", "host.service", "host.probe", "workflow.action"]]
+    operations: list[PluginOperation]
+    has_mutating: bool = False
+    root_path: str | None = None
+    content_sha256: str | None = None
+    approved_sha256: str | None = None
+    needs_approval: bool = False
+    status: Literal[
+        "ready",
+        "approval_required",
+        "hash_mismatch",
+        "needs_attention",
+        "disabled",
+        "expired",
+        "missing",
+        "invalid",
+    ]
+    status_message: str | None = None
+    python_dependencies: list[str] = Field(default_factory=list)
+    env_status: str = "ready"
+    expires_at: str | None = None
+    last_used_at: str | None = None
+    created_at: str
+    updated_at: str
+    servers: list[HostReference] = Field(default_factory=list)
+
+
+class PluginDetail(PluginSummary):
+    manifest: dict[str, Any]
+    server_configs: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    env_plan: dict[str, Any] | None = None
+
+
+class PluginDiscoveryCandidate(BaseModel):
+    plugin_key: str | None = None
+    name: str | None = None
+    version: str | None = None
+    tier: Literal["declarative", "python_script"] | None = None
+    origin: Literal["builtin", "official", "workspace", "draft"]
+    lifecycle: str | None = None
+    path: str
+    content_sha256: str | None = None
+    status: str
+    registered_id: str | None = None
+    error: str | None = None
+
+
+class PluginDiscoveryConflict(BaseModel):
+    type: str
+    plugin_key: str | None = None
+    paths: list[str] = Field(default_factory=list)
+
+
+class OfficialPluginCatalogItem(BaseModel):
+    plugin_key: str
+    name: str
+    version: str
+    description: str
+    tier: Literal["declarative", "python_script"]
+    capabilities: list[str]
+    python_dependencies: list[str] = Field(default_factory=list)
+    source_path: str
+    content_sha256: str
+    installed: bool
+    installed_id: str | None = None
+
+
+class PluginDiscovery(BaseModel):
+    ok: bool
+    candidates: list[PluginDiscoveryCandidate]
+    conflicts: list[PluginDiscoveryConflict]
+    official_catalog: list[OfficialPluginCatalogItem] = Field(default_factory=list)
+
+
+class PluginVerifyCheck(BaseModel):
+    id: str
+    status: Literal["ok", "warning", "failed"]
+    message: str
+
+
+class PluginVerification(BaseModel):
+    ok: bool
+    plugin: PluginDetail
+    content_sha256: str | None = None
+    checks: list[PluginVerifyCheck]
+    warnings: list[str] = Field(default_factory=list)
+
+
+class PluginResolveRequest(RequestModel):
+    server_ids: list[str] | None = None
+    filename: str | None = None
+    size_bytes: int | None = Field(default=None, ge=0)
+    mime_type: str | None = None
+    capability: Literal["file.previewer", "host.service", "host.probe", "workflow.action"] | None = None
+
+
+class PluginRecommended(PluginSummary):
+    match_reasons: list[str] = Field(default_factory=list)
+
+
+class HostPluginResolution(BaseModel):
+    id: str
+    alias: str
+    bound: list[PluginSummary]
+    recommended: list[PluginRecommended]
+
+
+class FilePreviewMatch(PluginSummary):
+    match_reason: str | None = None
+    is_fallback: bool = False
+    within_limit: bool = True
+    max_bytes: int | None = None
+
+
+class PluginResolution(BaseModel):
+    ok: bool
+    hosts: list[HostPluginResolution]
+    file_matches: list[FilePreviewMatch]
+    conflicts: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class PluginBindings(RequestModel):
+    plugin_ids: list[str]
+
+
+class PluginApproveRequest(RequestModel):
+    expected_sha256: str | None = None
+
+
+class PluginStateUpdate(RequestModel):
+    enabled: bool
+
+
+class PluginInstallRequest(RequestModel):
+    plugin_key: str
+
+
+class FilePreviewRequest(RequestModel):
+    path: str = Field(min_length=1)
+    plugin_key: str | None = None
+    operation: str | None = None
+    max_bytes: int | None = Field(default=None, ge=1, le=20 * 1024 * 1024)
+
+
+class PluginInvokeRequest(RequestModel):
+    operation: str | None = None
+    params: dict[str, Any] = Field(default_factory=dict)
+    allow_mutating: bool = False
+
+
+class PluginViewResponse(BaseModel):
+    ok: bool
+    plugin_key: str
+    plugin_name: str
+    operation: str
+    tier: Literal["declarative", "python_script"]
+    origin: Literal["builtin", "official", "workspace", "draft"]
+    alias: str
+    remote_path: str | None = None
+    summary: str = ""
+    truncated: bool = False
+    latency_ms: int = 0
+    blocks: list[ViewBlock]
+
+
+class PluginDepsReport(BaseModel):
+    ok: bool
+    action: str
+    plugin_key: str
+    ready: bool
+    status: str
+    capability: dict[str, Any]
+    steps: list[dict[str, Any]]
+    notes: list[str]
+    results: list[dict[str, Any]] | None = None
+    error_code: str | None = None
+    message: str | None = None
+
+
+class PluginPruneResult(BaseModel):
+    ok: bool
+    pruned_count: int
+    pruned_keys: list[str]
+    removed_paths: list[str]
+
+
+Workspace.model_rebuild()

@@ -74,8 +74,9 @@ if you are upgrading from 0.1.x.
 
 ## Tools and configuration
 
-The six default tools are `list_hosts`, `host_route`, `saved_paths`, `host_skills`,
-`list_tunnels` and `runtime_capabilities`, all under `mcp__hoploom__`.
+The seven default tools are `list_hosts`, `host_route`, `saved_paths`,
+`host_skills`, `resolve_plugins`, `list_tunnels` and `runtime_capabilities`,
+all under `mcp__hoploom__`.
 They query local metadata, without testing remote reachability.
 `hoploom_setup` provides `action=status`, `prepare` and `cancel`, including when
 the MCP backend is unavailable. Agents should report progress once, without
@@ -89,8 +90,8 @@ In **Plugins → dsh-hoploom → Configuration**, edit the `dsh-hoploom` entry:
 | `commandArgs` | `[]` | Prefix arguments before `mcp serve`, without shell parsing |
 | `autoInstall` | `true` | Prepare the private runtime when needed |
 | `managedDir` | empty | Optional absolute private-runtime directory |
-| `allowRemote` | `false` | Enable `test_host` |
-| `allowExec` | `false` | Enable `run_command`, requiring `allowCommands` |
+| `allowRemote` | `false` | Enable `test_host`, `preview_file`, and read-only `invoke_plugin` |
+| `allowExec` | `false` | Enable `run_command` (and `ssh_exec` plugins), requiring `allowCommands` |
 | `allowCommands` | `[]` | Backend glob allowlist, e.g. `["uptime", "df -h"]` |
 | `dataDir` / `runtimeDir` | empty | Optional absolute Hoploom state directories |
 | `toolCallTimeoutMs` | `660000` | MCP call deadline; backend command timeouts still apply |

@@ -77,3 +77,35 @@
   as pending; retries must remain idempotent and cannot imply erasure until the
   vault/config work actually succeeds. Sanitize vault exceptions and probe
   stages rather than returning backend or SSH output containing secrets.
+- Never `import` user or agent plugin code into the Hoploom core process.
+  Tier A (`declarative`) plugins execute only built-in pure-Python parsers over
+  bounded data fetched by Hoploom core. Tier B (`python_script`) plugins run as
+  stateless child processes (`<python> -I <entrypoint>`) with a minimal
+  sanitized environment, zero vault/SSH credentials, bounded stdin/stdout/stderr,
+  and full process-tree termination on timeout or cancellation.
+- Pin Tier B (`python_script`) plugin execution to an explicit human SHA-256
+  directory approval (`approved_sha256 == content_sha256`). Refuse symlinks
+  inside plugin directories when computing content hashes; any post-approval
+  file edit invalidates approval and blocks execution until re-approved. Never
+  auto-approve Tier B plugins on discovery, drafting, or bundle import.
+- Enforce capability ceilings in manifest validation: `file.previewer` plugins
+  may use only `file_slice`, `file_stage`, or `local_metadata` data sources
+  (never `ssh_exec` or mutating operations). Parse `plugin.yaml` with YAML
+  anchors/aliases disabled and bounded depth. Reject secret-like keys in
+  per-host plugin `config`.
+- Stage remote preview files only inside an ephemeral per-request directory
+  under the private runtime directory (`0700`) and remove staged files when the
+  request completes or disconnects. Keep Web file preview and host service
+  plugin invocation explicit (never triggered on inventory load, directory
+  listing, row selection, or opening host details).
+- Isolate optional Tier B plugin Python dependencies inside per-plugin virtual
+  environments under `<SSM_DATA_DIR>/plugins/envs/` rather than modifying global
+  Python or Hoploom's core venv.
+- Never log raw file contents, plugin stdout/stderr payloads, or secret-shaped
+  fields in the audit log (`plugin_invoke`, `file_preview`, and plugin lifecycle
+  events record plugin key, operation, host alias, outcome, and bounded metadata
+  only).
+- In MCP mode, keep `resolve_plugins` local and read-only, require
+  `--allow-remote` for `preview_file` and `invoke_plugin`, additionally require
+  `--allow-exec` plus a matching `--allow-command` glob for `ssh_exec` plugin
+  operations, and always refuse mutating plugin operations.

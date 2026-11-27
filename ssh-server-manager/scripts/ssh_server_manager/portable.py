@@ -435,3 +435,247 @@ def _apply_children(database: Database, alias: str, entry: dict[str, Any]) -> No
                 remote_port=item.get("remote_port"),
                 notes=item.get("notes"),
             )
+
+
+# --- plugin bundle export/import (kept isolated from ssh-server-manager.export v1) ---
+
+PLUGIN_BUNDLE_FORMAT = "hoploom.plugins.export"
+PLUGIN_BUNDLE_VERSION = 1
+
+
+def export_plugin_bundle(database: Database) -> dict[str, Any]:
+    """Deterministically export workspace plugins and host bindings without secrets or approvals."""
+    from .plugin_manifest import MAX_PLUGIN_TREE_BYTES, MAX_PLUGIN_TREE_FILES
+
+    workspace_plugins: list[dict[str, Any]] = []
+    bindings: list[dict[str, Any]] = []
+
+    all_plugins = sorted(database.list_plugins(), key=lambda item: item["plugin_key"].casefold())
+    for plugin in all_plugins:
+        for server in sorted(plugin.get("servers", []), key=lambda item: item["alias"].casefold()):
+            bindings.append(
+                {
+                    "alias": server["alias"],
+                    "plugin_key": plugin["plugin_key"],
+                    "config": server.get("config", {}),
+                }
+            )
+        if plugin["origin"] != "workspace" or not plugin.get("root_path"):
+            continue
+        root = Path(plugin["root_path"])
+        if not root.is_dir() or root.is_symlink():
+            continue
+        files: dict[str, str] = {}
+        total_bytes = 0
+        for current, dirs, filenames in os.walk(root.resolve(), followlinks=False):
+            current_path = Path(current)
+            dirs[:] = sorted(d for d in dirs if d != "__pycache__" and not (current_path / d).is_symlink())
+            for filename in sorted(filenames):
+                if filename == ".DS_Store" or filename.endswith(".pyc"):
+                    continue
+                candidate = current_path / filename
+                if candidate.is_symlink() or not candidate.is_file():
+                    continue
+                data = candidate.read_bytes()
+                total_bytes += len(data)
+                if total_bytes > MAX_PLUGIN_TREE_BYTES or len(files) >= MAX_PLUGIN_TREE_FILES:
+                    raise ValidationError(f"workspace plugin {plugin['plugin_key']!r} exceeds export size bounds")
+                try:
+                    text = data.decode("utf-8")
+                except UnicodeDecodeError as exc:
+                    raise ValidationError(
+                        f"workspace plugin {plugin['plugin_key']!r} contains non-UTF-8 file {filename!r}"
+                    ) from exc
+                rel = candidate.relative_to(root.resolve()).as_posix()
+                files[rel] = text
+        workspace_plugins.append(
+            {
+                "plugin_key": plugin["plugin_key"],
+                "files": dict(sorted(files.items())),
+            }
+        )
+
+    bindings.sort(key=lambda item: (item["alias"].casefold(), item["plugin_key"].casefold()))
+    return {
+        "format": PLUGIN_BUNDLE_FORMAT,
+        "version": PLUGIN_BUNDLE_VERSION,
+        "workspace_plugins": workspace_plugins,
+        "host_bindings": bindings,
+    }
+
+
+def load_plugin_bundle_text(text: str, *, origin: str = "standard input") -> dict[str, Any]:
+    from .validation import validate_plugin_config, validate_plugin_key
+
+    try:
+        doc = json.loads(text)
+    except ValueError as exc:
+        raise ValidationError(f"plugin bundle is not valid JSON: {origin}") from exc
+    if not isinstance(doc, dict):
+        raise ValidationError("plugin bundle must be a JSON object")
+    extra = sorted(set(doc) - {"format", "version", "workspace_plugins", "host_bindings"})
+    if extra:
+        raise ValidationError(f"plugin bundle has unknown fields: {', '.join(extra)}")
+    if doc.get("format") != PLUGIN_BUNDLE_FORMAT:
+        raise ValidationError(f"not a {PLUGIN_BUNDLE_FORMAT} bundle")
+    if doc.get("version") != PLUGIN_BUNDLE_VERSION:
+        raise ValidationError(f"unsupported plugin bundle version: {doc.get('version')!r}")
+
+    raw_plugins = doc.get("workspace_plugins", [])
+    raw_bindings = doc.get("host_bindings", [])
+    if not isinstance(raw_plugins, list) or not isinstance(raw_bindings, list):
+        raise ValidationError("workspace_plugins and host_bindings must be arrays")
+
+    cleaned_plugins: list[dict[str, Any]] = []
+    seen_keys: set[str] = set()
+    for item in raw_plugins:
+        if not isinstance(item, dict):
+            raise ValidationError("each workspace_plugins entry must be an object")
+        key = validate_plugin_key(str(item.get("plugin_key", "")))
+        if key.casefold() in seen_keys:
+            raise ValidationError(f"duplicate plugin_key in bundle: {key}")
+        seen_keys.add(key.casefold())
+        files = item.get("files")
+        if not isinstance(files, dict) or "plugin.yaml" not in files:
+            raise ValidationError(f"workspace plugin {key!r} must include a files map with plugin.yaml")
+        cleaned_files: dict[str, str] = {}
+        for rel, content in files.items():
+            if not isinstance(rel, str) or not isinstance(content, str):
+                raise ValidationError(f"workspace plugin {key!r} file entries must be strings")
+            if rel.startswith(("/", "\\")) or ".." in Path(rel).parts or ":" in rel:
+                raise ValidationError(f"unsafe relative file path in plugin bundle: {rel!r}")
+            cleaned_files[rel] = content
+        cleaned_plugins.append({"plugin_key": key, "files": cleaned_files})
+
+    cleaned_bindings: list[dict[str, Any]] = []
+    for entry in raw_bindings:
+        if not isinstance(entry, dict):
+            raise ValidationError("each host_bindings entry must be an object")
+        alias = validate_alias(str(entry.get("alias", "")))
+        key = validate_plugin_key(str(entry.get("plugin_key", "")))
+        config = validate_plugin_config(entry.get("config"))
+        cleaned_bindings.append({"alias": alias, "plugin_key": key, "config": config})
+
+    return {
+        "format": PLUGIN_BUNDLE_FORMAT,
+        "version": PLUGIN_BUNDLE_VERSION,
+        "workspace_plugins": cleaned_plugins,
+        "host_bindings": cleaned_bindings,
+    }
+
+
+def load_plugin_bundle(source: str | Path) -> dict[str, Any]:
+    path = Path(source).expanduser()
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ValidationError(f"cannot read plugin bundle {path}: {exc}") from exc
+    return load_plugin_bundle_text(text, origin=str(path))
+
+
+def import_plugin_bundle(
+    document: dict[str, Any],
+    database: Database,
+    *,
+    apply: bool = False,
+    overwrite: bool = False,
+) -> dict[str, Any]:
+    """Preview or import workspace plugins and host bindings (never auto-approving Tier B)."""
+    import shutil
+    import tempfile
+
+    from .paths import ensure_private_dir, plugin_workspace_dir
+    from .plugin_manifest import compute_directory_sha256, load_manifest_file
+
+    existing_plugins = {p["plugin_key"].casefold(): p for p in database.list_plugins()}
+    existing_hosts = {h["alias"].casefold(): h for h in database.list_servers()}
+
+    plugin_actions: list[dict[str, Any]] = []
+    binding_actions: list[dict[str, Any]] = []
+    warnings: list[str] = []
+    created: list[str] = []
+    updated: list[str] = []
+    skipped: list[str] = []
+
+    for item in document["workspace_plugins"]:
+        key = item["plugin_key"]
+        current = existing_plugins.get(key.casefold())
+        # Validate manifest + tree in a temp staging directory before writing anywhere.
+        with tempfile.TemporaryDirectory(prefix="ssm-plugin-import-") as tmp:
+            stage = Path(tmp) / key
+            stage.mkdir(parents=True, exist_ok=True)
+            for rel, content in item["files"].items():
+                dest = stage / Path(*rel.split("/"))
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_text(content, encoding="utf-8")
+            manifest = load_manifest_file(stage / "plugin.yaml")
+            if manifest["key"].casefold() != key.casefold():
+                raise ValidationError(f"bundle key {key!r} does not match plugin.yaml key {manifest['key']!r}")
+            digest = compute_directory_sha256(stage)
+
+            if current is not None and current["origin"] == "builtin":
+                warnings.append(f"plugin {key!r} is a builtin plugin and cannot be overwritten")
+                skipped.append(key)
+                plugin_actions.append({"plugin_key": key, "action": "skip", "reason": "builtin"})
+                continue
+            action = "create" if current is None else ("update" if overwrite else "skip")
+            plugin_actions.append({"plugin_key": key, "action": action, "tier": manifest["tier"]})
+            if not apply:
+                continue
+            if action == "skip":
+                skipped.append(key)
+                continue
+            target_dir = plugin_workspace_dir() / key
+            if target_dir.exists():
+                shutil.rmtree(target_dir)
+            shutil.copytree(stage, target_dir, symlinks=False)
+            ensure_private_dir(target_dir)
+            # Never auto-approve Tier B plugins on import: a human on the destination machine must approve.
+            database.upsert_plugin(
+                plugin_key=manifest["key"],
+                name=manifest["name"],
+                version=manifest["version"],
+                tier=manifest["tier"],
+                origin="workspace",
+                lifecycle="active",
+                manifest=manifest,
+                root_path=str(target_dir.resolve()),
+                content_sha256=digest,
+                expires_at=None,
+            )
+            if manifest["tier"] == "python_script":
+                database.update_plugin_state(manifest["key"], clear_approved_sha256=True)
+                warnings.append(
+                    f"imported Tier B plugin {manifest['key']!r} requires local human approval "
+                    f"('hoploom plugin approve {manifest['key']}')"
+                )
+            (created if action == "create" else updated).append(key)
+
+    known_plugins = {p["plugin_key"].casefold(): p for p in database.list_plugins()}
+    for entry in document["host_bindings"]:
+        alias = entry["alias"]
+        key = entry["plugin_key"]
+        if alias.casefold() not in existing_hosts:
+            warnings.append(f"host {alias!r} does not exist on this machine; binding to {key!r} skipped")
+            binding_actions.append({"alias": alias, "plugin_key": key, "action": "skip", "reason": "host_missing"})
+            continue
+        if key.casefold() not in known_plugins and key.casefold() not in {p["plugin_key"].casefold() for p in document["workspace_plugins"]}:
+            warnings.append(f"plugin {key!r} is not installed on this machine; binding for {alias!r} skipped")
+            binding_actions.append({"alias": alias, "plugin_key": key, "action": "skip", "reason": "plugin_missing"})
+            continue
+        binding_actions.append({"alias": alias, "plugin_key": key, "action": "attach"})
+        if apply and key.casefold() in known_plugins:
+            database.attach_plugin(key, [alias], config=entry["config"])
+
+    return {
+        "ok": True,
+        "applied": apply,
+        "format": PLUGIN_BUNDLE_FORMAT,
+        "version": PLUGIN_BUNDLE_VERSION,
+        "plugins": plugin_actions,
+        "bindings": binding_actions,
+        "created": created,
+        "updated": updated,
+        "skipped": skipped,
+        "warnings": warnings,
+    }

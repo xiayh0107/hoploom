@@ -1,0 +1,29 @@
+api_version: hoploom.plugin/v1
+key: official.preview-archive
+name: Archive Inspector
+version: 1.0.0
+description: Inspect ZIP, TAR, TGZ, and WHL archive contents without extracting files to disk.
+tier: python_script
+priority: 85
+entrypoint: main.py
+capabilities:
+  - kind: file.previewer
+    match:
+      extensions:
+        - .zip
+        - .whl
+        - .tar
+        - .tgz
+        - .gz
+        - .bz2
+        - .xz
+      max_bytes: 10485760
+    operations:
+      - id: preview
+        title: Inspect archive members
+        description: List member paths, types, and sizes inside a staged archive.
+        read_only: true
+        data_source:
+          kind: file_stage
+          max_bytes: 10485760
+          timeout_seconds: 25

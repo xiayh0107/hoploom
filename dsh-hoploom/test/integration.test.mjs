@@ -77,7 +77,7 @@ test('real DSH registry discovers and calls the isolated Python backend', { skip
   const { ctx, fiber } = await fixture(t)
   const names = ctx.tools.schemas().map(tool => tool.name).filter(name => name.startsWith('mcp__hoploom__'))
   assert.deepEqual(names.sort(), ['list_hosts', 'host_route', 'saved_paths', 'host_skills',
-    'list_tunnels', 'runtime_capabilities'].map(name => `mcp__hoploom__${name}`).sort())
+    'resolve_plugins', 'list_tunnels', 'runtime_capabilities'].map(name => `mcp__hoploom__${name}`).sort())
   const { hosts } = payload(await call(ctx, 'list_hosts', { tag: 'test' }))
   assert.equal(hosts.length, 1)
   assert.equal(hosts[0].alias, 'web1')
@@ -86,6 +86,9 @@ test('real DSH registry discovers and calls the isolated Python backend', { skip
   assert.match(JSON.stringify(route), /web1/)
   assert.match(JSON.stringify(payload(await call(ctx, 'saved_paths', { hosts: ['web1'] }))), /\/srv\/app/)
   payload(await call(ctx, 'host_skills', { hosts: ['web1'] }))
+  const resolved = payload(await call(ctx, 'resolve_plugins', { hosts: ['web1'], filename: 'README.md' }))
+  assert.ok(Array.isArray(resolved.file_matches))
+  assert.ok(resolved.file_matches.some(item => item.plugin_key === 'official.preview-text'))
   payload(await call(ctx, 'list_tunnels'))
   const capability = payload(await call(ctx, 'runtime_capabilities'))
   assert.equal(capability.remote_tools, false)
@@ -103,6 +106,8 @@ test('real DSH registry discovers and calls the isolated Python backend', { skip
 test('remote opt-ins register tools but backend rejects non-allowlisted commands before SSH', { skip: !python, timeout: 30000 }, async t => {
   const { ctx } = await fixture(t, { allowRemote: true, allowExec: true, allowCommands: ['uptime'] })
   assert.ok(ctx.tools.get('mcp__hoploom__test_host'))
+  assert.ok(ctx.tools.get('mcp__hoploom__preview_file'))
+  assert.ok(ctx.tools.get('mcp__hoploom__invoke_plugin'))
   assert.ok(ctx.tools.get('mcp__hoploom__run_command'))
   const result = await call(ctx, 'run_command', { host: 'web1', command: ['uname', '-a'] })
   assert.equal(result.isError, true)
@@ -139,8 +144,9 @@ try {
   await ctx.plugin(plugin, ${JSON.stringify({ dataDir: join(directory, 'data'), runtimeDir: join(directory, 'runtime') })})
   for (let i = 0; i < 150 && !ctx.tools.get('mcp__hoploom__list_hosts'); i++) await new Promise(r => setTimeout(r, 100))
   const names = ctx.tools.schemas().map(tool => tool.name).filter(name => name.startsWith('mcp__hoploom__'))
-  assert.equal(names.length, 6)
+  assert.equal(names.length, 7)
   assert.ok(names.includes('mcp__hoploom__list_hosts'))
+  assert.ok(names.includes('mcp__hoploom__resolve_plugins'))
   assert.ok(!names.includes('mcp__hoploom__run_command'))
 } finally {
   await ctx.fiber.dispose()

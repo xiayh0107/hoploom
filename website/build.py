@@ -90,6 +90,8 @@ SECTIONS: list[tuple[str, list[Page]]] = [
                  "The loopback management UI and its reveal protections."),
             Page(PKG / "docs/backend.md", "backend", "Backend API",
                  "Shared application services, runtime lifecycle and API v1 contracts."),
+            Page(PKG / "docs/plugins.md", "plugins", "Plugins & Preview",
+                 "Built-in service monitors, remote file previewers, and Tier A/B safety."),
             Page(PKG / "docs/ai-agents.md", "ai-agents", "AI agents",
                  "How an agent uses the tool without ever seeing a secret."),
             Page(PKG / "docs/dsh-plugin.md", "dsh-plugin", "DeepSeek Harness",

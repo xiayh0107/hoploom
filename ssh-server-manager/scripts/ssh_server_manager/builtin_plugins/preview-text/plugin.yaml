@@ -1,0 +1,88 @@
+api_version: hoploom.plugin/v1
+key: official.preview-text
+name: Text & Code Preview
+version: 1.0.0
+description: Preview UTF-8 text, logs, configuration files, Markdown, CSV, and source code using bounded slices.
+tier: declarative
+priority: 10
+capabilities:
+  - kind: file.previewer
+    match:
+      fallback: true
+      extensions:
+        - .txt
+        - .log
+        - .md
+        - .markdown
+        - .json
+        - .jsonl
+        - .ndjson
+        - .yaml
+        - .yml
+        - .toml
+        - .ini
+        - .cfg
+        - .conf
+        - .csv
+        - .tsv
+        - .xml
+        - .html
+        - .css
+        - .py
+        - .js
+        - .ts
+        - .tsx
+        - .jsx
+        - .sh
+        - .bash
+        - .zsh
+        - .go
+        - .rs
+        - .c
+        - .h
+        - .cpp
+        - .hpp
+        - .java
+        - .sql
+        - .service
+        - .dockerfile
+      filenames:
+        - Dockerfile
+        - Makefile
+        - README
+        - LICENSE
+        - .gitignore
+      max_bytes: 10485760
+    operations:
+      - id: preview
+        title: Preview head
+        description: Read the leading slice of a text, Markdown, or source file.
+        read_only: true
+        data_source:
+          kind: file_slice
+          mode: head
+          max_bytes: 262144
+          fallback_stage: true
+          timeout_seconds: 20
+        transform:
+          parser: raw_text
+          max_lines: 1000
+          view:
+            kind: code
+            title: File preview
+      - id: tail
+        title: Preview tail
+        description: Read the trailing slice of a log or text file.
+        read_only: true
+        data_source:
+          kind: file_slice
+          mode: tail
+          max_bytes: 131072
+          fallback_stage: true
+          timeout_seconds: 20
+        transform:
+          parser: raw_text
+          max_lines: 500
+          view:
+            kind: code
+            title: File tail

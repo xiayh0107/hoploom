@@ -54,7 +54,11 @@ package-dir = {"" = "scripts"}
 packages = ["ssh_server_manager"]
 
 [tool.setuptools.package-data]
-ssh_server_manager = ["assets/ui/*"]
+ssh_server_manager = [
+  "assets/ui/*",
+  "builtin_plugins/*/*",
+  "official_plugins/*/*",
+]
 
 [project.optional-dependencies]
 test = ["httpx>=0.28", "markdown>=3.5", "paramiko>=3.5", "pytest>=8.0"]

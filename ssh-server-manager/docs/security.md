@@ -149,12 +149,39 @@ permissions.
    single-use token; it is exchanged for an `HttpOnly`, `SameSite=Strict`
    session cookie and cannot be replayed.
 3. **CSRF token on every mutation**, checked with constant-time comparison.
-4. **Strict CSP** (`default-src 'self'`, no frames, no external origins)
-   and `no-store` on all API responses.
+4. **Strict CSP** (`default-src 'self'`, `img-src 'self' data: blob:` for
+   local media previews, no frames, no external origins) and `no-store` on all
+   API responses.
 5. **Reveal gating** — displaying a stored secret requires WebAuthn user
    verification (or the enrolled Argon2id master password, rate-limited to
    5 attempts/minute). Grants are single-use, expire in 30 seconds, and the
    rendered secret is cleared from the DOM after 15 seconds.
+
+## Modular plugins and remote file preview
+
+Plugins never execute inside the Hoploom core Python process and never receive
+vault secrets, AskPass handles, or raw SSH credentials:
+
+- **Fetch -> Transform separation**: Hoploom core performs all SSH/SFTP reads
+  (`file_slice`, `file_stage`, `ssh_exec`) under the existing managed config,
+  host-key checks, and AskPass boundary, then hands bounded bytes/output to the
+  plugin parser.
+- **Tier A vs Tier B trust gate**: Tier A (`declarative`) plugins use only
+  built-in pure-Python parsers. Tier B (`python_script`) plugins run out of
+  process via `<python> -I <entrypoint>` with a sanitized minimal environment,
+  bounded stdin/stdout/stderr, full process-tree termination on timeout or
+  client disconnect, and an explicit human **SHA-256 directory approval lock**
+  (`approved_sha256 == content_sha256`). Symlinks inside plugin directories are
+  refused; any file change after approval blocks execution until re-approved.
+- **Capability ceilings**: `file.previewer` plugins are forbidden from declaring
+  `ssh_exec` or mutating operations. Per-host plugin `config` rejects
+  secret-like keys, and optional Tier B dependencies live in per-plugin virtual
+  environments under `<SSM_DATA_DIR>/plugins/envs/`.
+- **Bounded preview staging**: Binary previewers stage files inside an ephemeral
+  mode-`0700` per-request runtime directory that is deleted as soon as the
+  preview completes or disconnects. Audit events (`file_preview`,
+  `plugin_invoke`) record plugin/operation metadata and outcome, never file
+  contents or secret-shaped fields. See [Plugins & Preview](plugins.md).
 
 Connecting or testing a server *uses* the vault secret without ever
 returning it to the caller — reveal authentication protects display, not

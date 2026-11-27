@@ -16,6 +16,7 @@ from .application import ApplicationServices
 from .auth import AuthenticationError, RevealAuth
 from .db import ConflictError, Database, DatabaseError, NotFoundError
 from .paths import asset_dir, error_log_path, managed_ssh_config_path
+from .plugin_manifest import PluginError
 from .ssh_config import SSHConfigError, render_config
 from .ssh_runner import SSHError, SSHRunner
 from .runtime import (
@@ -192,7 +193,7 @@ def create_app(database: Database, *, launch_token: str, port: int, launch_url_f
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["Content-Security-Policy"] = (
-            "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+            "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; "
             "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
         )
         if request.url.path.startswith("/api/"):
@@ -231,6 +232,13 @@ def create_app(database: Database, *, launch_token: str, port: int, launch_url_f
         return JSONResponse(
             {"ok": False, "error": "TransferBusy", "error_code": "busy", "message": str(exc)},
             status_code=503, headers={"Retry-After": "5"},
+        )
+
+    @app.exception_handler(PluginError)
+    async def plugin_error(_request: Request, exc: PluginError):
+        return JSONResponse(
+            {"ok": False, "error": exc.__class__.__name__, "error_code": exc.error_code, "message": str(exc)},
+            status_code=exc.status_code,
         )
 
     @app.exception_handler(AuthenticationError)
@@ -667,6 +675,42 @@ def create_app(database: Database, *, launch_token: str, port: int, launch_url_f
         result = services.credentials.reveal(credential_id, actor="web")
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
+    async def preview_server_file(identifier: str, request: Request, payload: dict[str, Any]):
+        if getattr(state, "config_problem", None):
+            raise SSHConfigError(state.config_problem)
+        async with DisconnectWatch(request) as watch:
+            release = await watch.unless_gone(state.transfers.acquire())
+            try:
+                return await asyncio.to_thread(
+                    services.plugins.preview_file,
+                    identifier,
+                    payload["path"],
+                    plugin_identifier=payload.get("plugin_key"),
+                    operation_id=payload.get("operation"),
+                    max_bytes=payload.get("max_bytes"),
+                    actor="web",
+                    cancel=watch.cancel,
+                )
+            finally:
+                watch.cancel.set()
+                release()
+
+    async def invoke_host_plugin(identifier: str, plugin_key: str, request: Request, payload: dict[str, Any]):
+        async with DisconnectWatch(request) as watch:
+            try:
+                return await asyncio.to_thread(
+                    services.plugins.invoke,
+                    identifier,
+                    plugin_key,
+                    operation_id=payload.get("operation"),
+                    params=payload.get("params") or {},
+                    actor="web",
+                    cancel=watch.cancel,
+                    allow_mutating=bool(payload.get("allow_mutating", False)),
+                )
+            finally:
+                watch.cancel.set()
+
     from .api_v1 import build_router
 
     app.include_router(build_router(
@@ -674,6 +718,7 @@ def create_app(database: Database, *, launch_token: str, port: int, launch_url_f
         transfer_limit=MAX_WEB_TRANSFER_BYTES,
         handlers={
             "download": download_server_file, "upload": upload_server_file,
+            "preview_file": preview_server_file, "invoke_plugin": invoke_host_plugin,
             "master_enroll": master_enroll, "master_verify": master_verify,
             "register_options": passkey_register_options, "register_verify": passkey_register_verify,
             "reveal_options": reveal_options, "reveal_verify": reveal_verify, "reveal": reveal_credential,

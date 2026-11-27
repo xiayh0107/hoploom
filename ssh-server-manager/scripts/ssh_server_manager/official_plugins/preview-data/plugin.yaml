@@ -1,0 +1,31 @@
+api_version: hoploom.plugin/v1
+key: official.preview-data
+name: Data & Notebook Preview
+version: 1.0.0
+description: Preview Parquet tables, SQLite databases, and Jupyter Notebooks (.ipynb) in an isolated environment.
+tier: python_script
+priority: 90
+entrypoint: main.py
+python_dependencies:
+  - pyarrow>=15.0
+import_checks:
+  - pyarrow
+capabilities:
+  - kind: file.previewer
+    match:
+      extensions:
+        - .parquet
+        - .sqlite
+        - .sqlite3
+        - .db
+        - .ipynb
+      max_bytes: 20971520
+    operations:
+      - id: preview
+        title: Preview dataset or notebook
+        description: Inspect schema, sample rows, or notebook cells from a staged read-only file.
+        read_only: true
+        data_source:
+          kind: file_stage
+          max_bytes: 20971520
+          timeout_seconds: 30

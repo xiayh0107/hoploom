@@ -448,6 +448,111 @@ def build_router(
     def delete_skill(identifier: str, _session=Depends(csrf_session)):
         return services.skills.delete(identifier)
 
+    # --- plugins & file preview -------------------------------------------------
+
+    @router.get("/plugins", response_model=list[dto.PluginSummary], tags=["plugins"])
+    def list_plugins(server: str | None = None, origin: str | None = None, include_drafts: bool = True):
+        return services.plugins.list(server_identifier=server, origin=origin, include_drafts=include_drafts)
+
+    @router.get("/plugins/catalog", response_model=list[dto.OfficialPluginCatalogItem], tags=["plugins"])
+    def plugin_catalog():
+        return services.plugins.official_catalog()
+
+    @router.post("/plugins/discover", response_model=dto.PluginDiscovery, tags=["plugins"])
+    def discover_plugins(_session=Depends(csrf_session)):
+        return services.plugins.discover(register=True)
+
+    @router.post("/plugins/install", response_model=dto.PluginDetail, status_code=201, tags=["plugins"])
+    def install_plugin(payload: dto.PluginInstallRequest, _session=Depends(csrf_session)):
+        return services.plugins.install_official(payload.plugin_key)
+
+    @router.post("/plugins/resolve", response_model=dto.PluginResolution, tags=["plugins"])
+    def resolve_plugins(payload: dto.PluginResolveRequest, _session=Depends(csrf_session)):
+        return services.plugins.resolve(
+            server_identifiers=payload.server_ids,
+            filename=payload.filename,
+            size_bytes=payload.size_bytes,
+            mime_type=payload.mime_type,
+            capability=payload.capability,
+        )
+
+    @router.post("/plugins/prune-drafts", response_model=dto.PluginPruneResult, tags=["plugins"])
+    def prune_plugin_drafts(include_all: bool = False, _session=Depends(csrf_session)):
+        return services.plugins.prune_drafts(include_all=include_all)
+
+    @router.get("/plugins/{key}", response_model=dto.PluginDetail, tags=["plugins"])
+    def get_plugin(key: str):
+        return services.plugins.get(key)
+
+    @router.post("/plugins/{key}/verify", response_model=dto.PluginVerification, tags=["plugins"])
+    def verify_plugin(key: str, _session=Depends(csrf_session)):
+        return services.plugins.verify(key)
+
+    @router.post("/plugins/{key}/approve", response_model=dto.PluginDetail, tags=["plugins"])
+    def approve_plugin(key: str, payload: dto.PluginApproveRequest | None = None, _session=Depends(csrf_session)):
+        return services.plugins.approve(
+            key,
+            expected_sha256=payload.expected_sha256 if payload else None,
+            actor="web",
+        )
+
+    @router.post("/plugins/{key}/promote", response_model=dto.PluginDetail, tags=["plugins"])
+    def promote_plugin(key: str, _session=Depends(csrf_session)):
+        return services.plugins.promote(key, actor="web")
+
+    @router.put("/plugins/{key}/state", response_model=dto.PluginDetail, tags=["plugins"])
+    def update_plugin_state(key: str, payload: dto.PluginStateUpdate, _session=Depends(csrf_session)):
+        return services.plugins.set_enabled(key, payload.enabled)
+
+    @router.put("/plugins/{key}/servers", response_model=dto.PluginDetail, tags=["plugins"])
+    def plugin_servers(key: str, payload: dto.ServerBindings, _session=Depends(csrf_session)):
+        return services.plugins.set_plugin_servers(key, payload.server_ids)
+
+    @router.post("/plugins/{key}/deps/install", response_model=dto.PluginDepsReport, tags=["plugins"])
+    async def install_plugin_deps(key: str, _session=Depends(csrf_session)):
+        return await asyncio.to_thread(services.plugins.deps_install, key)
+
+    @router.delete("/plugins/{key}", response_model=dto.PluginSummary, tags=["plugins"])
+    def delete_plugin(key: str, delete_files: bool = False, _session=Depends(csrf_session)):
+        return services.plugins.remove(key, delete_files=delete_files)
+
+    @router.put("/hosts/{identifier}/plugins", response_model=list[dto.PluginSummary], tags=["plugins"])
+    def host_plugins(identifier: str, payload: dto.PluginBindings, _session=Depends(csrf_session)):
+        return services.plugins.set_server_plugins(identifier, payload.plugin_ids)
+
+    @router.post(
+        "/hosts/{identifier}/files/preview",
+        response_model=dto.PluginViewResponse,
+        tags=["files", "plugins"],
+        responses=transfer_busy,
+    )
+    async def preview_file(
+        identifier: str,
+        payload: dto.FilePreviewRequest,
+        request: Request,
+        _session=Depends(csrf_session),
+    ):
+        return await handlers["preview_file"](identifier, request, payload.model_dump())
+
+    @router.post(
+        "/hosts/{identifier}/plugins/{key}/invoke",
+        response_model=dto.PluginViewResponse,
+        tags=["plugins"],
+    )
+    async def invoke_plugin(
+        identifier: str,
+        key: str,
+        request: Request,
+        payload: dto.PluginInvokeRequest | None = None,
+        _session=Depends(csrf_session),
+    ):
+        return await handlers["invoke_plugin"](
+            identifier,
+            key,
+            request,
+            payload.model_dump() if payload is not None else {},
+        )
+
     @router.post("/import/preview", response_model=dto.ImportPreview, tags=["import"])
     def import_preview(payload: dto.ImportRequest | None = None, _session=Depends(csrf_session)):
         return services.imports.preview(config=payload.config if payload else None)
