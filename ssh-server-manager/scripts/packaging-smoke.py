@@ -192,8 +192,11 @@ def run_smoke(distribution: Path, expected: str) -> None:
             assert runtime["version"] == expected and runtime["ui"] == "modern"
             assert runtime["session"]["expires_at"] and runtime["server_time"]
             assert runtime["vault"]["status"] == "unknown"
-            for route in ("hosts", "skills", "credentials", "contexts"):
-                assert isinstance(json.load(opener.open(base + "/api/v1/" + route, timeout=5)), list)
+            for route in ("hosts", "skills", "plugins", "credentials", "contexts"):
+                items = json.load(opener.open(base + "/api/v1/" + route, timeout=5))
+                assert isinstance(items, list)
+                if route == "plugins":
+                    assert len(items) >= 7
             for asset in installed["assets"]:
                 asset_response = opener.open(base + "/assets/" + asset, timeout=5)
                 assert asset_response.read() and "immutable" in asset_response.headers["Cache-Control"]

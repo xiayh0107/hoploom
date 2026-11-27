@@ -19,7 +19,7 @@ from typing import Any, Callable, Sequence
 from .askpass import HOST_KEY_CONFIRM_ENV
 from .db import Database, NotFoundError, utc_now
 from .host_metadata import sanitize_facts, sanitize_text
-from .paths import plugin_stage_dir, runtime_dir
+from .paths import plugin_stage_dir, remove_tree_best_effort, runtime_dir
 from .process_args import literal_config_args
 from .probe_metadata import collect_probe_metadata, connection_diagnostics
 from .ssh_config import render_config
@@ -1320,7 +1320,7 @@ class SSHRunner:
                 "notice": "Remote slice probe unavailable or namespace differed; preview loaded via bounded read-only SFTP staging.",
             }
         finally:
-            shutil.rmtree(temp_stage, ignore_errors=True)
+            remove_tree_best_effort(temp_stage)
 
     def stage_readonly_file(
         self,

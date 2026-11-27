@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import stat
 import sys
 from pathlib import Path
@@ -163,3 +164,24 @@ def plugin_stage_dir(request_id: str | None = None) -> Path:
     if not token or "/" in token or "\\" in token or token in {".", ".."}:
         raise ValueError("plugin stage request id must be a single path segment")
     return ensure_private_dir(root / token)
+
+
+def remove_tree_best_effort(path: Path) -> None:
+    """Remove a temporary directory tree, clearing read-only bits on Windows."""
+    if not path.exists():
+        return
+
+    def _clear_readonly(func, target, _exc):
+        try:
+            os.chmod(target, stat.S_IWRITE | stat.S_IREAD)
+            func(target)
+        except OSError:
+            pass
+
+    try:
+        if sys.version_info >= (3, 12):
+            shutil.rmtree(path, onexc=_clear_readonly)
+        else:
+            shutil.rmtree(path, onerror=_clear_readonly)
+    except OSError:
+        pass

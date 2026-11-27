@@ -35,6 +35,7 @@ from .paths import (
     plugin_stage_dir,
     plugin_workspace_dir,
     plugins_dir,
+    remove_tree_best_effort,
 )
 from .plugin_env import PluginEnvManager
 from .plugin_manifest import (
@@ -1235,7 +1236,7 @@ class PluginService:
             raise
         finally:
             if stage_dir is not None:
-                shutil.rmtree(stage_dir, ignore_errors=True)
+                remove_tree_best_effort(stage_dir)
 
     def preview_file(
         self,
@@ -1448,7 +1449,7 @@ class PluginService:
             raise
         finally:
             if stage_dir is not None:
-                shutil.rmtree(stage_dir, ignore_errors=True)
+                remove_tree_best_effort(stage_dir)
 
     # --- doctor health summary ---------------------------------------------------
 

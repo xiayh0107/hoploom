@@ -100,6 +100,8 @@ def test_geoip_requires_user_data_instead_of_guessing_a_download(machine):
 def test_mmdb_reader_uses_the_owned_environment(machine, monkeypatch, tmp_path):
     machine["capabilities"]["geoip"].update(backend="mmdb")
     machine["tools"]["uv"] = "/tools/uv"
+    monkeypatch.setattr(deps.sys, "prefix", str(tmp_path / "venv"))
+    monkeypatch.setattr(deps.sys, "base_prefix", str(tmp_path / "base"))
     monkeypatch.setattr(deps, "environment_python", lambda: tmp_path / "venv" / "bin" / "python")
     item = deps.plan_dependencies(["geoip"])["items"][0]
     assert item["status"] == "installable"

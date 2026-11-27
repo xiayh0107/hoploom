@@ -2,7 +2,7 @@
 """Upgrade a populated, released 0.8.0 installation in a disposable environment.
 
 Download the actual published wheel, seed schema 5 through its own database API,
-then replace the old distribution and verify schema 8 without losing data.
+then replace the old distribution and verify schema 9 without losing data.
 This never opens the OS credential vault, reads user state, or connects to SSH.
 """
 from __future__ import annotations
@@ -22,7 +22,7 @@ from pathlib import Path
 
 RELEASE = "0.8.0"
 LEGACY_SCHEMA = 5
-CANDIDATE_SCHEMA = 8
+CANDIDATE_SCHEMA = 9
 FIXTURE_PASSWORD = "disposable-upgrade-fixture-password"
 LEGACY_TABLES = (
     "credentials", "servers", "settings", "webauthn_credentials",
@@ -165,10 +165,10 @@ def worker(mode: str, root: Path, expected_version: str) -> None:
             print("Published 0.8.0 seeded schema 5: 4 hosts, 3 credentials, contexts, notes, paths, Skill bindings and auth settings")
             return
 
-        require(SCHEMA_VERSION == CANDIDATE_SCHEMA, "Candidate does not support schema 8")
+        require(SCHEMA_VERSION == CANDIDATE_SCHEMA, f"Candidate does not support schema {CANDIDATE_SCHEMA}")
         with closing(database.connect()) as connection:
             require(connection.execute("PRAGMA user_version").fetchone()[0] == CANDIDATE_SCHEMA,
-                    "Upgrade did not reach schema 8")
+                    f"Upgrade did not reach schema {CANDIDATE_SCHEMA}")
             baseline = json.loads((root / "baseline.json").read_text(encoding="utf-8"))
             for table, saved in baseline.items():
                 quoted = ", ".join('"' + column.replace('"', '""') + '"' for column in saved["columns"])
@@ -179,6 +179,10 @@ def worker(mode: str, root: Path, expected_version: str) -> None:
                     "Upgrade invented credential test history")
             require(connection.execute("SELECT count(*) FROM credential_deletions").fetchone()[0] == 0,
                     "Upgrade invented credential deletion history")
+            require(connection.execute("SELECT count(*) FROM plugins").fetchone()[0] == 0,
+                    "Upgrade invented plugin records")
+            require(connection.execute("SELECT count(*) FROM server_plugins").fetchone()[0] == 0,
+                    "Upgrade invented host plugin bindings")
         hosts = database.list_servers()
         for host in hosts:
             require(all(host[field] is None for field in ("facts", "last_resolved_ip", "host_key", "geo")),
@@ -204,7 +208,7 @@ def worker(mode: str, root: Path, expected_version: str) -> None:
         Database()
         Database()
         require(snapshot(database.path) == current, "Repeated database startup changed migrated data")
-        print(f"Candidate {expected_version}: schema 5 to 8, all original records/auth settings preserved, defaults and repeated startup passed")
+        print(f"Candidate {expected_version}: schema {LEGACY_SCHEMA} to {CANDIDATE_SCHEMA}, all original records/auth settings preserved, defaults and repeated startup passed")
 
 
 def run_upgrade(distribution: Path, expected_version: str) -> None:

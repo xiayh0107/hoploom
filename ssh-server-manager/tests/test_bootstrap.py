@@ -57,7 +57,7 @@ def test_broken_environment_is_preserved_when_rebuilt(runtime):
     assert target.read_text() != "old"
     archives = list(root.glob(".venv.broken-*"))
     assert len(archives) == 1
-    assert (archives[0] / "bin" / "python").read_text() == "old"
+    assert bootstrap._python_path(archives[0]).read_text() == "old"
 
 
 def test_incomplete_environment_is_not_deleted_without_rebuild(runtime):
