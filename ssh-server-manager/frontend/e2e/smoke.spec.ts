@@ -610,9 +610,14 @@ test('Files has collapsed and focus layouts without page overflow', async ({page
   await page.getByRole('button', {name: 'Focus', exact: true}).click();
   await expect(page.getByRole('navigation', {name: 'Primary navigation'})).toBeHidden();
   await expect(page.getByRole('complementary', {name: 'Saved paths'})).toBeHidden();
+  // Regression guard: Focus must expand main to the full viewport width instead of collapsing into the 56px rail column.
+  const focusWidth = await page.locator('main').evaluate(node => ({main: node.getBoundingClientRect().width, viewport: innerWidth}));
+  expect(focusWidth.main).toBeGreaterThanOrEqual(focusWidth.viewport - 2);
+  await expect(page.getByRole('table', {name: 'Remote files'})).toBeVisible();
   await page.screenshot({path: info.outputPath('files-1024-focus.png'), fullPage: true});
   await page.keyboard.press('Escape');
   await expect(page.getByRole('navigation', {name: 'Primary navigation'})).toBeVisible();
+  await expect(nav(page, 'Files')).toHaveAttribute('aria-current', 'page');
   await page.setViewportSize({width: 390, height: 844});
   await page.screenshot({path: info.outputPath('files-390.png'), fullPage: true});
   const mobile = await page.evaluate(() => ({width: innerWidth, scrollWidth: document.documentElement.scrollWidth,

@@ -1,6 +1,6 @@
-import {lazy, Suspense, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent} from 'react';
+import {lazy, Suspense, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type PointerEvent as ReactPointerEvent} from 'react';
 import {api, ApiError, json, segment} from '../api';
-import {useDialogState} from '../hooks';
+import {useDialogState, usePreference} from '../hooks';
 import type {Credential, DirectoryEnrichment, DirectoryEnrichmentEntry, DirectoryEntry, DirectoryListing, FilePreviewMatch, Host, PluginResolution, PluginViewResponse, RuntimeInfo, SavedPath} from '../types';
 import {enqueueDownload, enqueueUpload, filenameValid, joinRemote, onUploaded, useDownloading} from '../transfers';
 import {Badge, Button, EmptyState, ErrorNotice, Icon, Modal, formatBytes as bytes, relativeDate} from '../ui';
@@ -25,8 +25,8 @@ type UploadDestination = Readonly<{hostId: string; alias: string; directory: str
 type PathEditor = {hostId: string; alias: string; saved?: SavedPath; label: string; path: string; notes: string; error?: unknown};
 type FilePreviewState = {
   hostId: string; path: string; name: string; size: number;
-  pluginKey?: string; operation?: string; loading: boolean;
-  response?: PluginViewResponse; matches: FilePreviewMatch[]; error?: unknown;
+  pluginKey?: string; operation?: string; offset?: number; maxBytes?: number;
+  loading: boolean; response?: PluginViewResponse; matches: FilePreviewMatch[]; error?: unknown;
 };
 
 let nextTab = 0;
@@ -102,6 +102,10 @@ export default function FilesPage({hosts, credentials = noCredentials, runtime, 
   const [transferError, setTransferError] = useState<unknown>();
   const [message, setMessage] = useState('');
   const [preview, setPreview] = useState<FilePreviewState | null>(null);
+  const [previewWidth, setPreviewWidth] = usePreference<number>('files-preview-width', 560);
+  const [previewExpanded, setPreviewExpanded] = useState(false);
+  const [showPreviewDetails, setShowPreviewDetails] = useState(false);
+  const [copiedPath, setCopiedPath] = useState(false);
   const previewController = useRef<AbortController | null>(null);
   const previewSequence = useRef(0);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -134,14 +138,47 @@ export default function FilesPage({hosts, credentials = noCredentials, runtime, 
     previewController.current?.abort();
     previewController.current = null;
     setPreview(null);
+    setPreviewExpanded(false);
+    setShowPreviewDetails(false);
   };
   useEffect(() => {
     const changed = folderCache.reconcile(identities);
     if (changed.size) setTabs(previous => previous.map(tab => changed.has(tab.hostId) ? {...tab, listing: undefined, selected: undefined, error: undefined, loading: true, enriching: false} : tab));
   }, [identities]);
   useEffect(() => {closePreview();}, [activeId, activeTab?.hostId, identity, activeTab?.path]);
+  useEffect(() => {
+    if (!preview) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || document.querySelector('.modal-backdrop')) return;
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) return;
+      if (previewExpanded) {event.preventDefault(); setPreviewExpanded(false);}
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [preview, previewExpanded]);
 
-  function openPreview(entry: DirectoryEntry, options: {pluginKey?: string; operation?: string; keepMatches?: FilePreviewMatch[]} = {}) {
+  function startResizePreview(event: ReactPointerEvent<HTMLDivElement>) {
+    if (previewExpanded) return;
+    event.preventDefault();
+    const startX = event.clientX;
+    const startWidth = previewWidth;
+    const maxWidth = Math.min(960, Math.max(460, Math.floor(window.innerWidth * 0.72)));
+    const onMove = (moveEvent: PointerEvent) => {
+      const next = Math.max(360, Math.min(maxWidth, Math.round(startWidth + (startX - moveEvent.clientX))));
+      setPreviewWidth(next);
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  }
+
+  function openPreview(entry: DirectoryEntry, options: {pluginKey?: string; operation?: string; offset?: number; maxBytes?: number; keepMatches?: FilePreviewMatch[]} = {}) {
     if (!host || entry.type !== 'file') return;
     const hostId = host.id;
     previewController.current?.abort();
@@ -152,15 +189,27 @@ export default function FilesPage({hosts, credentials = noCredentials, runtime, 
     setPreview({
       hostId, path: entry.path, name: entry.name, size: entry.size,
       pluginKey: options.pluginKey, operation: options.operation,
+      offset: options.offset, maxBytes: options.maxBytes,
       loading: true, matches: existingMatches,
+      response: preview?.path === entry.path ? preview.response : undefined,
     });
     const body: Record<string, unknown> = {path: entry.path};
     if (options.pluginKey) body.plugin_key = options.pluginKey;
     if (options.operation) body.operation = options.operation;
+    if (options.offset !== undefined) body.offset = options.offset;
+    if (options.maxBytes !== undefined) body.max_bytes = options.maxBytes;
     api<PluginViewResponse>(`${hostApi(hostId)}/files/preview`, {...json('POST', body), signal: controller.signal})
       .then(response => {
         if (!mounted.current || controller.signal.aborted || seq !== previewSequence.current) return;
-        setPreview(previous => previous && previous.path === entry.path ? {...previous, loading: false, response, pluginKey: response.plugin_key, operation: response.operation, error: undefined} : previous);
+        setPreview(previous => previous && previous.path === entry.path ? {
+          ...previous,
+          loading: false,
+          response,
+          pluginKey: response.plugin_key,
+          operation: response.operation,
+          offset: response.offset ?? 0,
+          error: undefined,
+        } : previous);
       })
       .catch(error => {
         if (!mounted.current || seq !== previewSequence.current) return;
@@ -297,10 +346,10 @@ export default function FilesPage({hosts, credentials = noCredentials, runtime, 
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {event.preventDefault(); setHostSearch(''); setSwitcher('switch');}
-      if (event.key === 'Escape') {setPathEdit(false); if (!switcher && !editor && !deletePath) setFocus(false);}
+      if (event.key === 'Escape') {setPathEdit(false); if (!switcher && !editor && !deletePath && !previewExpanded) setFocus(false);}
     };
     window.addEventListener('keydown', key); return () => window.removeEventListener('keydown', key);
-  }, [switcher, editor, deletePath]);
+  }, [switcher, editor, deletePath, previewExpanded]);
 
   const entries = useMemo(() => {
     const values = (listing?.entries || []).filter(entry => showHidden || !entry.hidden);
@@ -381,7 +430,7 @@ export default function FilesPage({hosts, credentials = noCredentials, runtime, 
     finally {if (mounted.current) setPathBusy(false);}
   }
 
-  const railed = compact ||!panels.sidebar || focus;
+  const railed = !focus && (compact || !panels.sidebar);
   useEffect(() => {document.documentElement.classList.toggle('ssm-rail', railed); return () => {document.documentElement.classList.remove('ssm-rail');};}, [railed]);
   if (!hosts.length) return <EmptyState title="No hosts yet">Add a host to browse its remote files.</EmptyState>;
   const staleListing = !activeTab?.error && (activeTab?.loading || activeTab?.filter !== activeTab?.query);
@@ -435,9 +484,9 @@ export default function FilesPage({hosts, credentials = noCredentials, runtime, 
           <Button variant="ghost" aria-label="Back to previous folder" disabled={!activeTab.history.length} onClick={() => {const history = [...activeTab.history]; const path = history.pop(); updateTab(activeTab.id, {path, history, listing: undefined, filter: '', query: '', error: undefined});}}><span aria-hidden="true">‹</span></Button>
           <Button variant="ghost" aria-label="Parent folder" disabled={!listing?.parent || !!staleListing} onClick={() => navigate(listing?.parent || undefined)}><Icon name="up" size={14}/></Button>
         </div>
-        {pathEdit ? <form className="files-path-entry" onSubmit={event => {event.preventDefault(); if (pathInput) navigate(pathInput);}}><input ref={pathField} aria-label="Remote directory path" value={pathInput} onChange={event => setPathInput(event.target.value)}/><Button type="submit">Go</Button></form> : <div className="files-breadcrumbs" aria-label="Remote directory">
-          {breadcrumb(currentPath).map((crumb, index, all) => <span key={`${crumb.path}-${index}`}>{index > 0 && <span className="crumb-separator" aria-hidden="true">/</span>}<button className={index === all.length - 1 ? 'current' : ''} disabled={!!staleListing} onClick={() => navigate(crumb.path)}>{crumb.label}</button></span>)}
-          <button className="sr-only" aria-label="Edit remote path" onClick={() => {setPathInput(currentPath || '~'); setPathEdit(true);}}>Edit remote path</button>
+        {pathEdit ? <form className="files-path-entry" onSubmit={event => {event.preventDefault(); if (pathInput) navigate(pathInput);}}><input ref={pathField} aria-label="Remote directory path" value={pathInput} onChange={event => setPathInput(event.target.value)}/><Button type="submit">Go</Button></form> : <div className="files-breadcrumbs" aria-label="Remote directory" onClick={event => {if (event.target === event.currentTarget && !staleListing) {setPathInput(currentPath || '~'); setPathEdit(true);}}}>
+          {breadcrumb(currentPath).map((crumb, index, all) => <span key={`${crumb.path}-${index}`}>{index > 0 && !(index === 1 && all[0]?.label === '/') && <span className="crumb-separator" aria-hidden="true">/</span>}<button className={index === all.length - 1 ? 'current' : ''} disabled={!!staleListing} onClick={() => navigate(crumb.path)}>{crumb.label}</button></span>)}
+          <button type="button" className="files-edit-path" aria-label="Edit remote path" title="Edit remote path" disabled={!!staleListing} onClick={() => {setPathInput(currentPath || '~'); setPathEdit(true);}}><Icon name="edit" size={13}/></button>
         </div>}
         <label className="files-filter"><Icon name="search" size={13}/><input aria-label="Filter this folder" placeholder="Filter this folder" value={activeTab.filter} onChange={event => updateTab(activeTab.id, {filter: event.target.value})}/></label>
         <Button aria-pressed={showHidden} aria-label={`Hidden files${hiddenCount ? ` (${hiddenCount})` : ''}`} onClick={() => setShowHidden(previous => !previous)}><Icon name="globe" size={14}/>Hidden files</Button>
@@ -480,60 +529,106 @@ export default function FilesPage({hosts, credentials = noCredentials, runtime, 
             {selected && <dl className="files-selection" aria-label="Selected file metadata"><div><dt>Path</dt><dd className="mono">{selected.path}</dd></div><div><dt>Type</dt><dd>{selected.type}</dd></div><div><dt>Group</dt><dd>{selected.group || (selected.gid != null ? String(selected.gid) : '—')}</dd></div>{selected.type === 'symlink' && <div><dt>Target</dt><dd className="mono">{selected.link_target || 'Unavailable'}</dd></div>}{selected.type === 'file' && <div className="files-selection-actions"><Button onClick={() => openPreview(selected)}><Icon name="eye" size={14}/>Preview</Button></div>}</dl>}
           </>}
         </div>
-        {preview && <aside className="files-preview-drawer" aria-label={`File preview ${preview.name}`}>
-          <header className="files-preview-head">
-            <div className="files-preview-title">
-              <strong>{preview.name}</strong>
-              <small className="mono muted">{preview.path}</small>
-            </div>
-            <div className="actions">
-              {preview.loading && <Button variant="ghost" onClick={closePreview}>Cancel</Button>}
-              <Button variant="ghost" aria-label="Refresh preview" disabled={preview.loading} onClick={() => {const target = listing?.entries.find(e => e.path === preview.path) || {name: preview.name, path: preview.path, type: 'file' as const, size: preview.size, modified: '', permissions: '', owner: '', group: '', hidden: false}; openPreview(target, {pluginKey: preview.pluginKey, operation: preview.operation, keepMatches: preview.matches});}}><Icon name="refresh" size={14}/></Button>
-              <Button variant="ghost" aria-label="Close preview" onClick={closePreview}><Icon name="close" size={14}/></Button>
-            </div>
-          </header>
-          <div className="files-preview-controls">
-            {preview.matches.length > 0 && <label className="files-preview-select">
-              <span>Previewer</span>
-              <select aria-label="Preview plugin" disabled={preview.loading} value={preview.pluginKey || preview.matches[0]?.plugin_key || ''} onChange={event => {
-                const nextKey = event.target.value;
-                const target = listing?.entries.find(e => e.path === preview.path) || {name: preview.name, path: preview.path, type: 'file' as const, size: preview.size, modified: '', permissions: '', owner: '', group: '', hidden: false};
-                openPreview(target, {pluginKey: nextKey, keepMatches: preview.matches});
-              }}>
-                {preview.matches.map(m => <option key={m.plugin_key} value={m.plugin_key}>{m.name} ({m.status})</option>)}
-              </select>
-            </label>}
-            {(() => {
-              const activeMatch = preview.matches.find(m => m.plugin_key === (preview.pluginKey || preview.response?.plugin_key));
-              const ops = activeMatch?.operations || [];
-              if (ops.length < 2) return null;
-              return <div className="segmented" role="group" aria-label="Preview mode">
-                {ops.map(op => <button type="button" key={op.id} aria-pressed={(preview.operation || preview.response?.operation || ops[0]?.id) === op.id} disabled={preview.loading} onClick={() => {
-                  const target = listing?.entries.find(e => e.path === preview.path) || {name: preview.name, path: preview.path, type: 'file' as const, size: preview.size, modified: '', permissions: '', owner: '', group: '', hidden: false};
-                  openPreview(target, {pluginKey: activeMatch?.plugin_key, operation: op.id, keepMatches: preview.matches});
-                }}>{op.title}</button>)}
-              </div>;
-            })()}
-          </div>
-          <div className="files-preview-body">
-            <ErrorNotice error={preview.error}/>
-            {preview.loading && <div className="files-loading" role="status">Loading preview…</div>}
-            {!preview.loading && preview.response && <>
-              <div className="files-preview-meta">
-                <Badge>{preview.response.plugin_name}</Badge>
-                {preview.response.summary && <span className="muted">{preview.response.summary}</span>}
-                <span className="muted">{preview.response.latency_ms} ms</span>
+        {preview && (() => {
+          const previewEntry = listing?.entries.find(e => e.path === preview.path) || {name: preview.name, path: preview.path, type: 'file' as const, size: preview.size, modified: '', permissions: '', owner: '', group: '', hidden: false};
+          const activeMatch = preview.matches.find(m => m.plugin_key === (preview.pluginKey || preview.response?.plugin_key));
+          const ops = activeMatch?.operations || [];
+          const allBlocks = preview.response?.blocks || [];
+          const metadataBlock = allBlocks.find((b): b is Extract<typeof allBlocks[number], {kind: 'key_value'}> => b.kind === 'key_value' && b.title === 'File metadata');
+          const totalBytes = preview.response?.total_bytes ?? (Number.isFinite(preview.size) ? preview.size : undefined);
+          const sliceOffset = preview.response?.offset ?? 0;
+          const readBytes = preview.response?.read_bytes ?? undefined;
+          const chunkBytes = preview.maxBytes ?? 262_144;
+          const hasChunkPaging = Boolean(
+            preview.response
+            && (preview.response.plugin_key === 'official.preview-text' || preview.response.channel === 'remote_slice' || preview.response.channel === 'sftp_stage_fallback')
+            && totalBytes != null && readBytes != null
+            && (preview.response.truncated || sliceOffset > 0 || totalBytes > readBytes)
+          );
+          const contentBlocks = allBlocks.filter(b => {
+            if (b === metadataBlock) return false;
+            if (hasChunkPaging && b.kind === 'notice' && b.tone === 'info' && /truncated to stay within the safe preview limit/i.test(b.message)) return false;
+            return true;
+          });
+          const sliceEnd = readBytes != null ? Math.min(totalBytes ?? sliceOffset + readBytes, sliceOffset + readBytes) : undefined;
+          const canDownloadPreview = transfersAvailable && Number.isFinite(previewEntry.size) && previewEntry.size >= 0 && previewEntry.size <= maxBytes;
+          const showControls = preview.matches.length > 1 || ops.length >= 2;
+          const drawerStyle = previewExpanded ? undefined : ({'--preview-width': `${previewWidth}px`} as CSSProperties);
+          return <>
+            {previewExpanded && <div className="files-preview-scrim" onMouseDown={() => setPreviewExpanded(false)} aria-hidden="true"/>}
+            <aside className={`files-preview-drawer${previewExpanded ? ' expanded' : ''}`} style={drawerStyle} aria-label={`File preview ${preview.name}`}>
+              {!previewExpanded && <div className="files-preview-resizer" role="separator" aria-orientation="vertical" aria-label="Resize preview panel" title="Drag to resize" onPointerDown={startResizePreview}/>}
+              <header className="files-preview-head">
+                <div className="files-preview-title" title={preview.path}>
+                  <strong>{preview.name}</strong>
+                  <small className="files-preview-sub">
+                    <span>{bytes(totalBytes ?? preview.size)}</span>
+                    {preview.response?.summary && <><span>·</span><span>{preview.response.summary}</span></>}
+                    {preview.response && <><span>·</span><span>{preview.response.latency_ms} ms</span></>}
+                    {preview.response?.truncated && <Badge tone="warning">partial</Badge>}
+                  </small>
+                </div>
+                <div className="files-preview-actions">
+                  {preview.loading && <Button variant="ghost" onClick={closePreview}>Cancel</Button>}
+                  <Button variant="ghost" className={showPreviewDetails ? 'pressed' : ''} aria-pressed={showPreviewDetails} aria-label="File details" title="File details" onClick={() => setShowPreviewDetails(v => !v)}><Icon name="info" size={14}/></Button>
+                  {canDownloadPreview && <Button variant="ghost" aria-label={`Download previewed ${preview.name}`} title="Download file" disabled={downloading(host.id, preview.path)} onClick={() => getFile(previewEntry)}><Icon name="download" size={14}/></Button>}
+                  <Button variant="ghost" aria-pressed={previewExpanded} aria-label={previewExpanded ? 'Restore split preview' : 'Expand preview'} title={previewExpanded ? 'Restore split view (Esc)' : 'Expand preview'} onClick={() => setPreviewExpanded(v => !v)}><Icon name={previewExpanded ? 'collapse' : 'expand'} size={14}/></Button>
+                  <Button variant="ghost" aria-label="Refresh preview" title="Refresh preview" disabled={preview.loading} onClick={() => openPreview(previewEntry, {pluginKey: preview.pluginKey, operation: preview.operation, offset: preview.offset, maxBytes: preview.maxBytes, keepMatches: preview.matches})}><Icon name="refresh" size={14}/></Button>
+                  <Button variant="ghost" aria-label="Close preview" title="Close preview" onClick={closePreview}><Icon name="close" size={14}/></Button>
+                </div>
+              </header>
+              {showPreviewDetails && <div className="files-preview-details">
+                <div className="files-preview-path-row">
+                  <span className="mono">{preview.path}</span>
+                  <Button variant="ghost" aria-label="Copy remote path" onClick={() => {void navigator.clipboard?.writeText(preview.path).then(() => {setCopiedPath(true); window.setTimeout(() => setCopiedPath(false), 1500);}).catch(() => {});}}><Icon name="copy" size={12}/>{copiedPath ? 'Copied' : 'Copy path'}</Button>
+                </div>
+                <dl className="files-preview-kv">
+                  {preview.response && <div><dt>Previewer</dt><dd>{preview.response.plugin_name}</dd></div>}
+                  {preview.response?.channel && <div><dt>Channel</dt><dd className="mono">{preview.response.channel}</dd></div>}
+                  {metadataBlock?.items.filter(item => item.key !== 'Path' && item.key !== 'Channel').map(item => <div key={item.key}>
+                    <dt>{item.key}</dt>
+                    <dd className={item.mono ? 'mono' : ''}>{item.key === 'Modified' ? relativeDate(item.value) : item.value}</dd>
+                  </div>)}
+                </dl>
+              </div>}
+              {showControls && <div className="files-preview-controls">
+                {ops.length >= 2 && <div className="segmented" role="group" aria-label="Preview mode">
+                  {ops.map(op => <button type="button" key={op.id} aria-pressed={(preview.operation || preview.response?.operation || ops[0]?.id) === op.id && (op.id !== 'preview' || !preview.offset)} disabled={preview.loading} onClick={() => openPreview(previewEntry, {pluginKey: activeMatch?.plugin_key, operation: op.id, maxBytes: preview.maxBytes, keepMatches: preview.matches})}>{op.title.replace(/^Preview\s+/i, '')}</button>)}
+                </div>}
+                {preview.matches.length > 1 && <label className="files-preview-select">
+                  <select aria-label="Preview plugin" disabled={preview.loading} value={preview.pluginKey || preview.matches[0]?.plugin_key || ''} onChange={event => openPreview(previewEntry, {pluginKey: event.target.value, keepMatches: preview.matches})}>
+                    {preview.matches.map(m => <option key={m.plugin_key} value={m.plugin_key}>{m.name} ({m.status})</option>)}
+                  </select>
+                </label>}
+              </div>}
+              <div className="files-preview-body">
+                <ErrorNotice error={preview.error}/>
+                {preview.loading && !preview.response && <div className="files-loading" role="status">Loading preview…</div>}
+                {preview.response && <div className={`files-preview-content${preview.loading ? ' loading-stale' : ''}`}>
+                  <Suspense fallback={<p className="muted">Rendering preview…</p>}>
+                    <PluginBlockRenderer blocks={contentBlocks} variant="pane"/>
+                  </Suspense>
+                </div>}
               </div>
-              <Suspense fallback={<p className="muted">Rendering preview…</p>}>
-                <PluginBlockRenderer blocks={preview.response.blocks}/>
-              </Suspense>
-            </>}
-          </div>
-        </aside>}
+              {hasChunkPaging && totalBytes != null && sliceEnd != null && <footer className="files-preview-pager" aria-label="Long file range navigation">
+                <div className="files-preview-range">
+                  <span>{bytes(sliceOffset)} – {bytes(sliceEnd)} of {bytes(totalBytes)}</span>
+                  <span className="files-preview-bar" aria-hidden="true"><span style={{left: `${totalBytes ? (sliceOffset / totalBytes) * 100 : 0}%`, width: `${totalBytes ? Math.max(4, ((sliceEnd - sliceOffset) / totalBytes) * 100) : 100}%`}}/></span>
+                </div>
+                <div className="files-preview-pager-actions">
+                  <Button variant="ghost" disabled={preview.loading || sliceOffset <= 0} onClick={() => openPreview(previewEntry, {pluginKey: preview.pluginKey, operation: 'preview', maxBytes: chunkBytes, keepMatches: preview.matches})}>Head</Button>
+                  <Button variant="ghost" disabled={preview.loading || sliceOffset <= 0} onClick={() => openPreview(previewEntry, {pluginKey: preview.pluginKey, operation: 'preview', offset: Math.max(0, sliceOffset - chunkBytes), maxBytes: chunkBytes, keepMatches: preview.matches})}>‹ Prev</Button>
+                  <Button variant="ghost" disabled={preview.loading || sliceEnd >= totalBytes} onClick={() => openPreview(previewEntry, {pluginKey: preview.pluginKey, operation: 'preview', offset: sliceEnd, maxBytes: chunkBytes, keepMatches: preview.matches})}>Next ›</Button>
+                  <Button variant="ghost" disabled={preview.loading || sliceEnd >= totalBytes} onClick={() => openPreview(previewEntry, {pluginKey: preview.pluginKey, operation: 'tail', maxBytes: chunkBytes, keepMatches: preview.matches})}>Tail</Button>
+                </div>
+              </footer>}
+            </aside>
+          </>;
+        })()}
       </div>
     </> : <EmptyState title="This host is unavailable"><Button onClick={() => setSwitcher('switch')}>Choose a host</Button></EmptyState>}
     {switcher && <Modal title={switcher === 'new' ? 'Open a file tab' : 'Switch file host'} onClose={() => setSwitcher(null)}><label className="field"><span>Find a host</span><input data-initial-focus="" value={hostSearch} onChange={event => setHostSearch(event.target.value)} placeholder="Alias, address or tag"/></label><div className="files-host-options">{hosts.filter(value => `${value.alias} ${value.hostname} ${value.tags.join(' ')}`.toLocaleLowerCase().includes(hostSearch.toLocaleLowerCase())).map(value => <button key={value.id} onClick={() => chooseHost(value.id)}><Icon name="hosts"/><span><strong>{value.alias}</strong><small>{value.username}@{value.hostname}{value.proxy_jumps.length ? ` via ${value.proxy_jumps.join(' → ')}` : ''}</small></span>{value.id === host?.id && <span className="badge">Current</span>}</button>)}</div></Modal>}
-    {editor && <Modal title={editor.saved ? 'Edit saved path' : 'Save path'} onClose={() => {if (!pathBusy) setEditor(null);}}><form onSubmit={savePath}><p className="muted">{editor.alias}</p><ErrorNotice error={editor.error}/><label className="field"><span>Label</span><input required value={editor.label} disabled={pathBusy} onChange={event => setEditor({...editor, label: event.target.value})}/></label><label className="field"><span>Remote path</span><input required className="mono" value={editor.path} disabled={pathBusy} onChange={event => setEditor({...editor, path: event.target.value})}/></label><label className="field"><span>Notes</span><textarea value={editor.notes} disabled={pathBusy} onChange={event => setEditor({...editor, notes: event.target.value})}/></label><div className="actions"><Button disabled={pathBusy} onClick={() => setEditor(null)}>Cancel</Button><Button type="submit" variant="primary" disabled={pathBusy}>{pathBusy ? 'Saving…' : 'Save path'}</Button></div></form></Modal>}
-    {deletePath && <Modal title="Delete saved path" onClose={() => {if (!pathBusy) setDeletePath(null);}}><p>Remove <strong>{deletePath.saved.label}</strong> from {deletePath.alias}?</p><p className="mono">{deletePath.saved.path}</p><ErrorNotice error={deletePath.error}/><div className="actions"><Button disabled={pathBusy} onClick={() => setDeletePath(null)}>Cancel</Button><Button variant="danger" disabled={pathBusy} onClick={() => void removePath()}>Delete saved path</Button></div></Modal>}
+    {editor && <Modal title={editor.saved ? 'Edit saved path' : 'Save path'} onClose={() => {if (!pathBusy) setEditor(null);}}><form onSubmit={savePath}><div className="stack"><p className="muted">{editor.alias}</p><ErrorNotice error={editor.error}/><label className="field"><span>Label</span><input required value={editor.label} disabled={pathBusy} onChange={event => setEditor({...editor, label: event.target.value})}/></label><label className="field"><span>Remote path</span><input required className="mono" value={editor.path} disabled={pathBusy} onChange={event => setEditor({...editor, path: event.target.value})}/></label><label className="field"><span>Notes</span><textarea value={editor.notes} disabled={pathBusy} onChange={event => setEditor({...editor, notes: event.target.value})}/></label></div><div className="modal-footer"><Button disabled={pathBusy} onClick={() => setEditor(null)}>Cancel</Button><Button type="submit" variant="primary" disabled={pathBusy}>{pathBusy ? 'Saving…' : 'Save path'}</Button></div></form></Modal>}
+    {deletePath && <Modal title="Delete saved path" onClose={() => {if (!pathBusy) setDeletePath(null);}}><div className="stack"><p>Remove <strong>{deletePath.saved.label}</strong> from {deletePath.alias}?</p><p className="mono">{deletePath.saved.path}</p><ErrorNotice error={deletePath.error}/></div><div className="modal-footer"><Button disabled={pathBusy} onClick={() => setDeletePath(null)}>Cancel</Button><Button variant="danger" disabled={pathBusy} onClick={() => void removePath()}>Delete saved path</Button></div></Modal>}
   </section>;
 }

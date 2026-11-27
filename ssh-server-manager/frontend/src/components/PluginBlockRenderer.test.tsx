@@ -66,3 +66,56 @@ it('renders metrics, key-value, sortable/filterable table, code, safe markdown, 
   expect(revokeUrl).toHaveBeenCalledWith('blob:http://localhost/test-img');
   vi.unstubAllGlobals();
 });
+
+it('renders YAML frontmatter cleanly, merges markdown source into a view switcher, and supports code find/wrap/lines', () => {
+  const mdText = [
+    '---',
+    'version: alpha',
+    'name: Calm Console',
+    '---',
+    '',
+    '# Overview',
+    '',
+    '> Important quote',
+    '',
+    '```yaml',
+    'mode: quiet',
+    '```',
+  ].join('\n');
+
+  const blocks: ViewBlock[] = [
+    {kind: 'markdown', title: 'File preview', text: mdText},
+    {kind: 'code', title: 'Markdown source', language: 'markdown', text: mdText, line_start: 1, truncated: false},
+  ];
+
+  render(<PluginBlockRenderer blocks={blocks} variant="pane"/>);
+
+  // Frontmatter stays structured instead of collapsing into a prose paragraph.
+  expect(screen.getByText('Frontmatter · 2 lines')).toBeVisible();
+  expect(document.querySelector('.plugin-frontmatter-code')?.textContent).toBe('version: alpha\nname: Calm Console');
+  expect(screen.getByRole('heading', {name: 'Overview'})).toBeVisible();
+  expect(screen.getByText('Important quote')).toBeVisible();
+
+  // Duplicate Markdown source block is merged behind Rendered / Source toggle.
+  const modeGroup = screen.getByRole('group', {name: 'Markdown view mode'});
+  expect(within(modeGroup).getByRole('button', {name: 'Rendered'})).toHaveAttribute('aria-pressed', 'true');
+  fireEvent.click(within(modeGroup).getByRole('button', {name: 'Source'}));
+  expect(within(screen.getByRole('group', {name: 'Markdown view mode'})).getByRole('button', {name: 'Source'})).toHaveAttribute('aria-pressed', 'true');
+
+  // Code viewer offers Wrap, Lines, and Find with match stepping.
+  const wrapBtn = screen.getByRole('button', {name: 'Wrap'});
+  expect(wrapBtn).toHaveAttribute('aria-pressed', 'false');
+  fireEvent.click(wrapBtn);
+  expect(wrapBtn).toHaveAttribute('aria-pressed', 'true');
+
+  const linesBtn = screen.getByRole('button', {name: 'Lines'});
+  expect(linesBtn).toHaveAttribute('aria-pressed', 'true');
+  fireEvent.click(linesBtn);
+  expect(linesBtn).toHaveAttribute('aria-pressed', 'false');
+
+  const findInput = screen.getByRole('textbox', {name: 'Find in Markdown source'});
+  fireEvent.change(findInput, {target: {value: '---'}});
+  expect(screen.getByRole('status')).toHaveTextContent('1/2');
+  fireEvent.click(screen.getByRole('button', {name: 'Next match'}));
+  expect(screen.getByRole('status')).toHaveTextContent('2/2');
+});

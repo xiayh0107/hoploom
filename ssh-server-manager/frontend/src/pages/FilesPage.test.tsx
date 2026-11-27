@@ -638,4 +638,85 @@ describe('Files page', () => {
     expect(signal.aborted).toBe(true);
     expect(screen.queryByRole('complementary', {name: 'File preview notes.md'})).not.toBeInTheDocument();
   });
+
+  it('collapses file metadata behind Details, expands to wide reader, and pages long files by byte offset', async () => {
+    const previewRequests: Array<Record<string, unknown>> = [];
+    apiMock.mockImplementation(async (path, options) => {
+      if (path.endsWith('/files/metadata')) return {path: '/srv/app', entries: {}};
+      if (path === '/plugins/resolve') {
+        return {
+          ok: true, hosts: [], conflicts: [],
+          file_matches: [{
+            id: 'p-text', plugin_key: 'official.preview-text', name: 'Text & Code Preview',
+            status: 'ready', tier: 'declarative', origin: 'builtin', priority: 10,
+            operations: [{id: 'preview', title: 'Preview head'}, {id: 'tail', title: 'Preview tail'}],
+          }],
+        };
+      }
+      if (path.endsWith('/files/preview') && options?.method === 'POST') {
+        const body = JSON.parse(String(options.body || '{}')) as Record<string, unknown>;
+        previewRequests.push(body);
+        const offset = Number(body.offset || 0);
+        return {
+          ok: true, plugin_key: 'official.preview-text', plugin_name: 'Text & Code Preview',
+          operation: String(body.operation || 'preview'), tier: 'declarative', origin: 'builtin',
+          alias: 'alpha', remote_path: '/srv/app/CHANGELOG.md', summary: '200 line(s)',
+          truncated: true, latency_ms: 12, offset, read_bytes: 262144, total_bytes: 1048576, channel: 'remote_slice',
+          blocks: [
+            {kind: 'key_value', title: 'File metadata', items: [
+              {key: 'Path', value: '/srv/app/CHANGELOG.md', mono: true},
+              {key: 'Size', value: '1048576 bytes'},
+              {key: 'Channel', value: 'remote_slice'},
+            ]},
+            {kind: 'code', title: 'File preview', language: 'markdown', text: offset === 0 ? '# Page 1' : '# Page 2', line_start: 1, truncated: true},
+            {kind: 'notice', tone: 'info', message: 'Preview output was truncated to stay within the safe preview limit.'},
+          ],
+        };
+      }
+      if (path.includes('/files')) return listing({entries: [entry('CHANGELOG.md', {size: 1048576})]});
+      if (path.endsWith('/paths')) return [];
+      throw new Error(`Unexpected request: ${options?.method || 'GET'} ${path}`);
+    });
+
+    render(<FilesPage hosts={hosts} runtime={runtime}/>);
+    await screen.findByRole('table', {name: 'Remote files'});
+    fireEvent.click(screen.getByRole('button', {name: 'Preview CHANGELOG.md'}));
+
+    const drawer = await screen.findByRole('complementary', {name: 'File preview CHANGELOG.md'});
+    expect(await within(drawer).findByText('# Page 1')).toBeVisible();
+    // Redundant metadata card and generic truncation notice stay hidden while range pager is shown.
+    expect(within(drawer).queryByText('File metadata')).not.toBeInTheDocument();
+    expect(within(drawer).queryByText(/truncated to stay within/)).not.toBeInTheDocument();
+    expect(within(drawer).getByText('0 B – 256 KiB of 1 MiB')).toBeVisible();
+
+    // Toggling Details reveals the full remote path and channel on demand.
+    fireEvent.click(within(drawer).getByRole('button', {name: 'File details'}));
+    expect(within(drawer).getByText('/srv/app/CHANGELOG.md')).toBeVisible();
+    expect(within(drawer).getByText('remote_slice')).toBeVisible();
+
+    // Expand toggles wide reader overlay and Escape restores split view without closing preview.
+    fireEvent.click(within(drawer).getByRole('button', {name: 'Expand preview'}));
+    expect(drawer).toHaveClass('expanded');
+    fireEvent.keyDown(window, {key: 'Escape'});
+    expect(drawer).not.toHaveClass('expanded');
+    expect(screen.getByRole('complementary', {name: 'File preview CHANGELOG.md'})).toBeVisible();
+
+    // Clicking Next › requests the next 256 KiB byte slice.
+    fireEvent.click(within(drawer).getByRole('button', {name: 'Next ›'}));
+    expect(await within(drawer).findByText('# Page 2')).toBeVisible();
+    expect(previewRequests.at(-1)).toEqual(expect.objectContaining({
+      path: '/srv/app/CHANGELOG.md',
+      offset: 262144,
+      max_bytes: 262144,
+    }));
+  });
+
+  it('clears the collapsed rail class in Focus mode so main uses the full width', async () => {
+    await ready();
+    fireEvent.click(screen.getByRole('button', {name: 'Focus'}));
+    expect(document.documentElement.classList.contains('ssm-rail')).toBe(false);
+    expect(screen.getByRole('button', {name: 'Exit focus'})).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(screen.getByRole('button', {name: 'Exit focus'}));
+    expect(screen.getByRole('button', {name: 'Focus'})).toHaveAttribute('aria-pressed', 'false');
+  });
 });

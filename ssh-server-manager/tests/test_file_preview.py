@@ -113,11 +113,15 @@ def test_http_plugin_and_file_preview_endpoints_enforce_csrf_csp_and_error_codes
         def read_file_slice(self, identifier, remote_path, **kwargs):
             if remote_path.endswith("huge.log"):
                 raise FileOperationError("too big for sftp-only", "range_unsupported_on_sftp_only_host")
+            full = b"# Title\nhello from server\nsecond chunk payload\n"
+            req_offset = int(kwargs.get("offset") or 0)
+            req_max = int(kwargs.get("max_bytes") or len(full))
+            chunk = full[req_offset : req_offset + req_max]
             return {
-                "data": b"# Title\nhello from server\n",
-                "offset": 0,
-                "truncated": False,
-                "metadata": {"path": remote_path, "type": "file", "size": 26},
+                "data": chunk,
+                "offset": req_offset,
+                "truncated": req_offset + len(chunk) < len(full) or req_offset > 0,
+                "metadata": {"path": remote_path, "type": "file", "size": len(full)},
                 "channel": "remote_slice",
                 "notice": None,
             }
@@ -167,11 +171,28 @@ def test_http_plugin_and_file_preview_endpoints_enforce_csrf_csp_and_error_codes
         assert inv.status_code == 200
         assert inv.json()["ok"] is True
 
-        # Text/Markdown file preview.
+        # Text/Markdown file preview + explicit byte-range paging.
         md = client.post(f"/api/v1/hosts/{host['id']}/files/preview", headers=headers, json={"path": "/srv/readme.md"})
         assert md.status_code == 200
-        assert md.json()["plugin_key"] == "official.preview-text"
-        assert any(b["kind"] == "markdown" for b in md.json()["blocks"])
+        md_body = md.json()
+        assert md_body["plugin_key"] == "official.preview-text"
+        assert md_body["offset"] == 0
+        assert md_body["read_bytes"] == 47
+        assert md_body["total_bytes"] == 47
+        assert md_body["channel"] == "remote_slice"
+        assert any(b["kind"] == "markdown" for b in md_body["blocks"])
+
+        paged = client.post(
+            f"/api/v1/hosts/{host['id']}/files/preview",
+            headers=headers,
+            json={"path": "/srv/readme.md", "offset": 26, "max_bytes": 21},
+        )
+        assert paged.status_code == 200
+        paged_body = paged.json()
+        assert paged_body["offset"] == 26
+        assert paged_body["read_bytes"] == 21
+        assert paged_body["total_bytes"] == 47
+        assert any(b["kind"] == "code" and "second chunk payload" in b["text"] for b in paged_body["blocks"])
 
         # Media PNG preview via read-only staging.
         img = client.post(f"/api/v1/hosts/{host['id']}/files/preview", headers=headers, json={"path": "/srv/chart.png"})

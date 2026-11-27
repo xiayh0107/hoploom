@@ -19,6 +19,7 @@ const paths: Record<string, ReactNode> = {
   refresh: <><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6 6a8 8 0 0114 6M18 18a8 8 0 01-14-6"/></>,
   more: <><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></>,
   arrow: <path d="M9 5l7 7-7 7"/>,
+  prev: <path d="M15 19l-7-7 7-7"/>,
   up: <path d="M5 12l7-7 7 7M12 5v15"/>,
   download: <path d="M12 3v12M7 10l5 5 5-5M4 17v4h16v-4"/>,
   upload: <path d="M12 16V4M7 9l5-5 5 5M4 17v4h16v-4"/>,
@@ -44,6 +45,9 @@ const paths: Record<string, ReactNode> = {
   ports: <><path d="M4 8.5h13.5l-3.2-3.2"/><path d="M20 15.5H6.5l3.2 3.2"/></>,
   audit: <><path d="M5.5 3.5h9l4.5 4.5v12.5h-13.5z"/><path d="M13.5 3.5v5h5"/><path d="M8.8 14.2l2 2 4-4.2"/></>,
   plugins: <><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/><circle cx="12" cy="12" r="3"/></>,
+  expand: <><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></>,
+  collapse: <><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M10 14l-7 7"/></>,
+  info: <><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></>,
 };
 export function Icon({name, size = 16}: {name: string; size?: number}) {
   return <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">{paths[name] || paths.file}</svg>;

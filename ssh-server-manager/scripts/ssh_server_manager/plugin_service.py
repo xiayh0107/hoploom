@@ -1245,6 +1245,7 @@ class PluginService:
         *,
         plugin_identifier: str | None = None,
         operation_id: str | None = None,
+        offset: int | None = None,
         max_bytes: int | None = None,
         actor: str = "cli",
         cancel: threading.Event | None = None,
@@ -1283,7 +1284,10 @@ class PluginService:
         if max_bytes is not None:
             if not isinstance(max_bytes, int) or isinstance(max_bytes, bool) or max_bytes < 1:
                 raise ValidationError("max_bytes must be a positive integer")
-            effective_max = min(effective_max, max_bytes)
+            slice_ceiling = min(cap_max or ds_max, 512 * 1024) if ds_kind == "file_slice" else ds_max
+            effective_max = min(max(ds_max, slice_ceiling), max_bytes)
+        if offset is not None and (not isinstance(offset, int) or isinstance(offset, bool) or offset < 0):
+            raise ValidationError("offset must be a non-negative integer")
 
         audit.record(
             "plugin_invoke",
@@ -1305,13 +1309,13 @@ class PluginService:
                 "filename": filename,
             }
             if ds_kind == "file_slice":
-                mode = data_source.get("mode", "head")
-                offset = int(data_source.get("offset", 0))
+                mode = "range" if offset is not None else data_source.get("mode", "head")
+                slice_offset = int(offset) if offset is not None else int(data_source.get("offset", 0))
                 slice_res = runner.read_file_slice(
                     host["id"],
                     clean_path,
                     mode=mode,
-                    offset=offset,
+                    offset=slice_offset,
                     max_bytes=effective_max,
                     stage_limit=cap_max or DEFAULT_PREVIEW_MAX_BYTES,
                     fallback_stage=bool(data_source.get("fallback_stage", True)),
@@ -1319,6 +1323,8 @@ class PluginService:
                     cancel=cancel,
                 )
                 fetched["raw_bytes"] = slice_res["data"]
+                fetched["offset"] = int(slice_res.get("offset", 0))
+                fetched["read_bytes"] = len(slice_res["data"])
                 fetched["truncated"] = bool(slice_res.get("truncated", False))
                 fetched["file_meta"] = slice_res.get("metadata")
                 fetched["channel"] = slice_res.get("channel")
@@ -1335,6 +1341,8 @@ class PluginService:
                     cancel=cancel,
                 )
                 fetched["staged_path"] = staged["local_path"]
+                fetched["offset"] = 0
+                fetched["read_bytes"] = int(staged.get("bytes") or 0)
                 fetched["file_meta"] = staged.get("metadata")
                 fetched["channel"] = "sftp_stage"
                 fetched["truncated"] = False
@@ -1396,6 +1404,8 @@ class PluginService:
                 ok=True,
                 latency_ms=latency_ms,
             )
+            file_meta = fetched.get("file_meta")
+            total_bytes = int(file_meta["size"]) if isinstance(file_meta, dict) and file_meta.get("size") is not None else None
             return {
                 "ok": True,
                 "plugin_key": record["plugin_key"],
@@ -1408,6 +1418,10 @@ class PluginService:
                 "summary": transformed.get("summary", ""),
                 "truncated": bool(transformed.get("truncated", False)),
                 "latency_ms": latency_ms,
+                "offset": int(fetched.get("offset", 0)),
+                "read_bytes": fetched.get("read_bytes"),
+                "total_bytes": total_bytes,
+                "channel": fetched.get("channel"),
                 "blocks": transformed["blocks"],
             }
         except FileOperationError as exc:

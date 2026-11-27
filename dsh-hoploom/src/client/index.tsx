@@ -40,30 +40,30 @@ function HoploomIcon({ size = 22 }: { size?: number }) {
 
 const styles = `
 .hoploom-panel{height:100%;overflow:auto;color:var(--dsw-alias-label-primary,inherit);font:inherit;box-sizing:border-box;container-type:inline-size}
-.hoploom-inner{max-width:900px;margin:0 auto;padding:48px 32px 64px}
-.hoploom-heading{display:flex;align-items:center;gap:16px;margin-bottom:36px}
-.hoploom-panel h1{font-size:28px;line-height:1.2;letter-spacing:-.02em;margin:0 0 6px;font-weight:650}
-.hoploom-panel h2{font-size:18px;line-height:1.4;margin:0 0 10px;font-weight:600}
+.hoploom-inner{max-width:880px;margin:0 auto;padding:clamp(24px,5cqi,48px) clamp(16px,4cqi,32px) clamp(32px,6cqi,64px)}
+.hoploom-heading{display:flex;align-items:center;gap:16px;margin-bottom:clamp(20px,4cqi,36px);min-width:0}
+.hoploom-heading>div{min-width:0}
+.hoploom-panel h1{font-size:clamp(22px,4cqi,28px);line-height:1.2;letter-spacing:-.02em;margin:0 0 6px;font-weight:650}
+.hoploom-panel h2{font-size:17px;line-height:1.4;margin:0 0 8px;font-weight:600}
 .hoploom-panel p{margin:0;line-height:1.65}
 .hoploom-muted{color:var(--dsw-alias-label-secondary,#858b93)}
-.hoploom-card{border:1px solid var(--dsw-alias-border-l2,#8884);border-radius:var(--dsw-radius-lg,16px);padding:28px;background:var(--dsw-alias-bg-layer-1,transparent)}
-.hoploom-state{display:flex;align-items:center;gap:10px;margin-bottom:12px;font-size:18px;font-weight:600}
+.hoploom-card{border:1px solid var(--dsw-alias-border-l2,#8884);border-radius:var(--dsw-radius-lg,16px);padding:clamp(18px,3.5cqi,28px);background:var(--dsw-alias-bg-layer-1,transparent)}
+.hoploom-state{display:flex;align-items:center;gap:10px;margin-bottom:12px;font-size:17px;font-weight:600}
 .hoploom-dot{width:9px;height:9px;border-radius:50%;background:#0f9488;flex:none}
 .hoploom-dot[data-stage=error]{background:#d97757}.hoploom-dot[data-stage=cancelled],.hoploom-dot[data-stage=needs-install]{background:#8b9299}
-.hoploom-progress{height:4px;background:var(--dsw-alias-border-l2,#8883);border-radius:8px;overflow:hidden;margin:22px 0}
+.hoploom-progress{height:4px;background:var(--dsw-alias-border-l2,#8883);border-radius:8px;overflow:hidden;margin:20px 0}
 .hoploom-progress span{display:block;height:100%;background:#0f9488;transition:width .25s ease}
-.hoploom-actions{display:flex;flex-wrap:wrap;align-items:center;gap:14px;margin-top:24px}
-.hoploom-panel button{font:inherit;border:1px solid var(--dsw-alias-border-l2,#8885);border-radius:var(--dsw-radius-md,10px);background:transparent;color:inherit;padding:10px 16px;cursor:pointer}
+.hoploom-actions{display:flex;flex-wrap:wrap;align-items:center;gap:14px;margin-top:22px}
+.hoploom-panel button{font:inherit;border:1px solid var(--dsw-alias-border-l2,#8885);border-radius:var(--dsw-radius-md,10px);background:transparent;color:inherit;padding:9px 16px;cursor:pointer}
 .hoploom-panel button.primary{background:#0f766e;color:white;border-color:#0f766e;font-weight:550}
 .hoploom-panel button:disabled{opacity:.5;cursor:default}.hoploom-panel button:focus-visible,.hoploom-panel a:focus-visible{outline:2px solid #14b8a6;outline-offset:3px}
 .hoploom-panel button:not(:disabled):hover{filter:brightness(1.12)}
 .hoploom-panel a{color:var(--dsw-alias-label-secondary,#858b93);text-underline-offset:3px}
-.hoploom-grid{display:grid;grid-template-columns:1fr 1fr;gap:24px;margin-top:28px}
-.hoploom-grid>div{padding:22px 0}.hoploom-tags{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.hoploom-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:clamp(16px,3cqi,24px);margin:clamp(20px,4cqi,28px) 0}
+.hoploom-grid>div{padding:4px 0}.hoploom-tags{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
 .hoploom-tags span{font-size:12px;border:1px solid var(--dsw-alias-border-l2,#8884);border-radius:20px;padding:4px 10px}
 .hoploom-example{margin-top:24px!important;border-left:3px solid #0f9488;padding-left:15px}
 .hoploom-notice{margin-top:16px!important;font-size:14px}.hoploom-error{color:var(--dsw-alias-label-primary,inherit)}
-@container(max-width:640px){.hoploom-inner{padding:28px 20px}.hoploom-card{padding:20px}.hoploom-grid{grid-template-columns:1fr;gap:0}.hoploom-heading{margin-bottom:24px}}
 `
 
 export function apply(ctx: ClientContext): void {

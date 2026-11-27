@@ -365,7 +365,7 @@ function HostDetails({host, hosts, onClose, onRefresh, onEdit, onCheck, onObserv
     <header className="drawer-topbar">
       <nav className="breadcrumb" aria-label="Breadcrumb"><a href="#/hosts">Hosts</a><span aria-hidden="true">/</span>{jump && <><a href={`#/hosts/${segment(jump)}`}>{jump}</a><span aria-hidden="true">/</span></>}<span className="current">{host.alias}</span></nav>
       <span className="drawer-count">{index + 1} of {hosts.length}</span>
-      <Button variant="ghost" aria-label="Previous host" disabled={hosts.length < 2} onClick={() => step(-1)}><Icon name="up"/></Button>
+      <Button variant="ghost" aria-label="Previous host" disabled={hosts.length < 2} onClick={() => step(-1)}><Icon name="prev"/></Button>
       <Button variant="ghost" aria-label="Next host" disabled={hosts.length < 2} onClick={() => step(1)}><Icon name="arrow"/></Button>
       <span className="drawer-divider" aria-hidden="true"/>
       <Button variant="ghost" aria-label="Close host details" onClick={onClose}><Icon name="close"/></Button>

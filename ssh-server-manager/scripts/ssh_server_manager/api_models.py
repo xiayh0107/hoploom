@@ -1097,6 +1097,7 @@ class FilePreviewRequest(RequestModel):
     path: str = Field(min_length=1)
     plugin_key: str | None = None
     operation: str | None = None
+    offset: int | None = Field(default=None, ge=0)
     max_bytes: int | None = Field(default=None, ge=1, le=20 * 1024 * 1024)
 
 
@@ -1118,6 +1119,10 @@ class PluginViewResponse(BaseModel):
     summary: str = ""
     truncated: bool = False
     latency_ms: int = 0
+    offset: int = 0
+    read_bytes: int | None = None
+    total_bytes: int | None = None
+    channel: str | None = None
     blocks: list[ViewBlock]
 
 

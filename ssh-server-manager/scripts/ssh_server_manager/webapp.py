@@ -736,6 +736,7 @@ def create_app(database: Database, *, launch_token: str, port: int, launch_url_f
                     payload["path"],
                     plugin_identifier=payload.get("plugin_key"),
                     operation_id=payload.get("operation"),
+                    offset=payload.get("offset"),
                     max_bytes=payload.get("max_bytes"),
                     actor="web",
                     cancel=watch.cancel,

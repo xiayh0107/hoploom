@@ -4,6 +4,9 @@ Priorities informed by a July 2026 survey of the SSH-manager landscape
 (Termius, XPipe, Tabby, sshs/wishlist, CtrlOps, Termix and the MCP-SSH
 ecosystem). Ordered by expected impact.
 
+The shipped-feature history is recorded below. The next optimization plan is
+in [optimization-roadmap.zh-CN.md](optimization-roadmap.zh-CN.md).
+
 1. ~~**Published packages** — PyPI release~~ **Done (0.2.0):**
    `pipx install hoploom` is live on PyPI, and the
    Trusted-Publishing workflow (`.github/workflows/publish.yml`) automates

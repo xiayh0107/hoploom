@@ -509,6 +509,7 @@ See [platform notes](ssh-server-manager/docs/platforms.md) for details.
 | [AI agents](ssh-server-manager/docs/ai-agents.md) | Agent Skill deployment and host-specific context |
 | [Security model](ssh-server-manager/docs/security.md) | Trust boundaries and security invariants |
 | [Platforms](ssh-server-manager/docs/platforms.md) | macOS, Linux, and Windows behavior |
+| [Optimization roadmap](ssh-server-manager/docs/optimization-roadmap.zh-CN.md) | Prioritized product optimization plan (简体中文) |
 | [FAQ](ssh-server-manager/docs/faq.md) | Common questions and troubleshooting |
 
 The `ssh-server-manager/` source path is retained for existing source installations.

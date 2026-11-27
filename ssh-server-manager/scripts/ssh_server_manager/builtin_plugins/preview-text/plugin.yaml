@@ -66,7 +66,7 @@ capabilities:
           timeout_seconds: 20
         transform:
           parser: raw_text
-          max_lines: 1000
+          max_lines: 5000
           view:
             kind: code
             title: File preview
@@ -82,7 +82,7 @@ capabilities:
           timeout_seconds: 20
         transform:
           parser: raw_text
-          max_lines: 500
+          max_lines: 2500
           view:
             kind: code
             title: File tail

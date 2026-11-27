@@ -1985,6 +1985,8 @@ export interface components {
         FilePreviewRequest: {
             /** Max Bytes */
             max_bytes?: number | null;
+            /** Offset */
+            offset?: number | null;
             /** Operation */
             operation?: string | null;
             /** Path */
@@ -3109,11 +3111,18 @@ export interface components {
             alias: string;
             /** Blocks */
             blocks: (components["schemas"]["MetricsBlock"] | components["schemas"]["KeyValueBlock"] | components["schemas"]["TableBlock"] | components["schemas"]["CodeBlock"] | components["schemas"]["MarkdownBlock"] | components["schemas"]["MediaBlock"] | components["schemas"]["TunnelHintBlock"] | components["schemas"]["NoticeBlock"])[];
+            /** Channel */
+            channel?: string | null;
             /**
              * Latency Ms
              * @default 0
              */
             latency_ms: number;
+            /**
+             * Offset
+             * @default 0
+             */
+            offset: number;
             /** Ok */
             ok: boolean;
             /** Operation */
@@ -3127,6 +3136,8 @@ export interface components {
             plugin_key: string;
             /** Plugin Name */
             plugin_name: string;
+            /** Read Bytes */
+            read_bytes?: number | null;
             /** Remote Path */
             remote_path?: string | null;
             /**
@@ -3139,6 +3150,8 @@ export interface components {
              * @enum {string}
              */
             tier: "declarative" | "python_script";
+            /** Total Bytes */
+            total_bytes?: number | null;
             /**
              * Truncated
              * @default false

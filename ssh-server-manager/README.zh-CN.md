@@ -121,7 +121,7 @@ curl -fsSL https://raw.githubusercontent.com/xiayh0107/hoploom/main/install.sh |
 
 ## 文档
 
-安装（[docs/installation.md](docs/installation.md)）、快速上手（[docs/quickstart.md](docs/quickstart.md)）、CLI 参考（[docs/cli.md](docs/cli.md)）、Web UI（[docs/web-ui.md](docs/web-ui.md)）、安全模型（[docs/security.md](docs/security.md)）、平台说明（[docs/platforms.md](docs/platforms.md)）、AI 集成（[docs/ai-agents.md](docs/ai-agents.md)）、常见问题（[docs/faq.md](docs/faq.md)）。
+安装（[docs/installation.md](docs/installation.md)）、快速上手（[docs/quickstart.md](docs/quickstart.md)）、CLI 参考（[docs/cli.md](docs/cli.md)）、Web UI（[docs/web-ui.md](docs/web-ui.md)）、安全模型（[docs/security.md](docs/security.md)）、平台说明（[docs/platforms.md](docs/platforms.md)）、AI 集成（[docs/ai-agents.md](docs/ai-agents.md)）、优化路线图（[docs/optimization-roadmap.zh-CN.md](docs/optimization-roadmap.zh-CN.md)）、常见问题（[docs/faq.md](docs/faq.md)）。
 
 ## 许可证
 

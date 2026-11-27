@@ -1,15 +1,15 @@
 {
-  "_ui-BhPHMzGg.js": {
-    "file": "ui-BhPHMzGg.js",
+  "_ui-CqLW0L27.js": {
+    "file": "ui-CqLW0L27.js",
     "name": "ui"
   },
   "index.html": {
-    "file": "index-9Tupmyqc.js",
+    "file": "index--3u2oHyi.js",
     "name": "index",
     "src": "index.html",
     "isEntry": true,
     "imports": [
-      "_ui-BhPHMzGg.js"
+      "_ui-CqLW0L27.js"
     ],
     "dynamicImports": [
       "src/pages/CredentialsPage.tsx",
@@ -22,61 +22,61 @@
       "src/pages/PluginsPage.tsx"
     ],
     "css": [
-      "index-DdVOF0Vc.css"
+      "index-lXREVKao.css"
     ]
   },
   "src/components/PluginBlockRenderer.tsx": {
-    "file": "PluginBlockRenderer-OE_z5mQI.js",
+    "file": "PluginBlockRenderer-CuXJ5ixw.js",
     "name": "PluginBlockRenderer",
     "src": "src/components/PluginBlockRenderer.tsx",
     "isDynamicEntry": true,
     "imports": [
-      "_ui-BhPHMzGg.js"
+      "_ui-CqLW0L27.js"
     ]
   },
   "src/pages/AuditPage.tsx": {
-    "file": "AuditPage-2ze5JLqP.js",
+    "file": "AuditPage-DFvEMg6p.js",
     "name": "AuditPage",
     "src": "src/pages/AuditPage.tsx",
     "isDynamicEntry": true,
     "imports": [
-      "_ui-BhPHMzGg.js",
+      "_ui-CqLW0L27.js",
       "index.html"
     ]
   },
   "src/pages/CredentialsPage.tsx": {
-    "file": "CredentialsPage-BSY_i59T.js",
+    "file": "CredentialsPage-B_OogXak.js",
     "name": "CredentialsPage",
     "src": "src/pages/CredentialsPage.tsx",
     "isDynamicEntry": true,
     "imports": [
-      "_ui-BhPHMzGg.js",
+      "_ui-CqLW0L27.js",
       "index.html"
     ]
   },
   "src/pages/FilesPage.tsx": {
-    "file": "FilesPage-DTVtbAHY.js",
+    "file": "FilesPage-DRcjls1-.js",
     "name": "FilesPage",
     "src": "src/pages/FilesPage.tsx",
     "isDynamicEntry": true,
     "imports": [
-      "_ui-BhPHMzGg.js",
+      "_ui-CqLW0L27.js",
       "index.html"
     ],
     "dynamicImports": [
       "src/components/PluginBlockRenderer.tsx"
     ],
     "css": [
-      "FilesPage-C6SkR6Pv.css"
+      "FilesPage-MGsbN68Y.css"
     ]
   },
   "src/pages/HostsPage.tsx": {
-    "file": "HostsPage-BYv09xae.js",
+    "file": "HostsPage-Dw0kB7hV.js",
     "name": "HostsPage",
     "src": "src/pages/HostsPage.tsx",
     "isDynamicEntry": true,
     "imports": [
-      "_ui-BhPHMzGg.js",
+      "_ui-CqLW0L27.js",
       "index.html",
       "src/pages/CredentialsPage.tsx"
     ],
@@ -85,42 +85,42 @@
     ]
   },
   "src/pages/PluginsPage.tsx": {
-    "file": "PluginsPage-CcWb3pKB.js",
+    "file": "PluginsPage-BUFyWvn3.js",
     "name": "PluginsPage",
     "src": "src/pages/PluginsPage.tsx",
     "isDynamicEntry": true,
     "imports": [
-      "_ui-BhPHMzGg.js",
+      "_ui-CqLW0L27.js",
       "index.html"
     ]
   },
   "src/pages/PortsPage.tsx": {
-    "file": "PortsPage-DawOqo3C.js",
+    "file": "PortsPage-CsqHyFOb.js",
     "name": "PortsPage",
     "src": "src/pages/PortsPage.tsx",
     "isDynamicEntry": true,
     "imports": [
-      "_ui-BhPHMzGg.js",
+      "_ui-CqLW0L27.js",
       "index.html"
     ]
   },
   "src/pages/SkillsPage.tsx": {
-    "file": "SkillsPage-Du93uXGU.js",
+    "file": "SkillsPage-29ir1XLD.js",
     "name": "SkillsPage",
     "src": "src/pages/SkillsPage.tsx",
     "isDynamicEntry": true,
     "imports": [
-      "_ui-BhPHMzGg.js",
+      "_ui-CqLW0L27.js",
       "index.html"
     ]
   },
   "src/pages/TagsPage.tsx": {
-    "file": "TagsPage-CqgM2u7r.js",
+    "file": "TagsPage-CU1xrMmn.js",
     "name": "TagsPage",
     "src": "src/pages/TagsPage.tsx",
     "isDynamicEntry": true,
     "imports": [
-      "_ui-BhPHMzGg.js",
+      "_ui-CqLW0L27.js",
       "index.html"
     ]
   }

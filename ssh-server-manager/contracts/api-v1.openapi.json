@@ -2299,6 +2299,18 @@
             ],
             "title": "Max Bytes"
           },
+          "offset": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Offset"
+          },
           "operation": {
             "anyOf": [
               {
@@ -5750,9 +5762,25 @@
             "title": "Blocks",
             "type": "array"
           },
+          "channel": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Channel"
+          },
           "latency_ms": {
             "default": 0,
             "title": "Latency Ms",
+            "type": "integer"
+          },
+          "offset": {
+            "default": 0,
+            "title": "Offset",
             "type": "integer"
           },
           "ok": {
@@ -5781,6 +5809,17 @@
             "title": "Plugin Name",
             "type": "string"
           },
+          "read_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Read Bytes"
+          },
           "remote_path": {
             "anyOf": [
               {
@@ -5804,6 +5843,17 @@
             ],
             "title": "Tier",
             "type": "string"
+          },
+          "total_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Bytes"
           },
           "truncated": {
             "default": false,
