@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 from typing import Any, Sequence
 
-from . import __version__
+from . import __version__, dependencies
 from .application import ApplicationServices, CredentialApplicationService
 from .db import ConflictError, Database, DatabaseError, NotFoundError
 from .geoip import capability as geoip_capability
@@ -22,6 +22,7 @@ from .mounts import list_mounts, mount_capability
 from .mounts import mount as mount_host
 from .mounts import unmount as unmount_path
 from .paths import database_path, managed_ssh_config_path, original_ssh_config_path
+from .plugin_manifest import PluginError
 from .ssh_config import SSHConfigError, render_config
 from .ssh_runner import SSHError, SSHRunner
 from .operations import OperationError
@@ -80,7 +81,71 @@ def format_item(item: Any) -> str:
         status = item.get("status")
         suffix = f"  status={status}" if status else ""
         return f"{item['name']:<28} {item['path']}  servers={servers}{suffix}"
+    if "plugin_key" in item and "tier" in item:
+        caps = ",".join(item.get("capabilities", [])) or "-"
+        status = item.get("status") or item.get("lifecycle") or ""
+        return f"{item['plugin_key']:<28} {item['origin']:<10} {item['tier']:<14} {status:<18} {caps}"
     return json.dumps(item, ensure_ascii=False)
+
+
+def format_plugin_view(response: dict[str, Any]) -> str:
+    """Render a Tier 1 PluginViewResponse cleanly for terminal output."""
+    lines: list[str] = []
+    target = response.get("alias") or ""
+    if response.get("remote_path"):
+        target = f"{target}:{response['remote_path']}"
+    header = f"{response.get('plugin_key')} · {response.get('operation')} ({target})"
+    if response.get("summary"):
+        header += f" — {response['summary']}"
+    lines.append(header)
+    for block in response.get("blocks", []):
+        kind = block.get("kind")
+        title = block.get("title")
+        if title:
+            lines.append(f"\n[{title}]")
+        if kind == "metrics":
+            parts = [
+                f"{item.get('label')}: {item.get('value')}{(' ' + item['unit']) if item.get('unit') else ''}"
+                for item in block.get("items", [])
+            ]
+            lines.append("  " + "  |  ".join(parts))
+        elif kind == "key_value":
+            for item in block.get("items", []):
+                lines.append(f"  {item.get('key')}: {item.get('value')}")
+        elif kind == "table":
+            cols = block.get("columns", [])
+            rows = block.get("rows", [])
+            widths = [len(str(c)) for c in cols]
+            for row in rows:
+                for idx, cell in enumerate(row[: len(widths)]):
+                    widths[idx] = min(48, max(widths[idx], len(str(cell))))
+            if cols:
+                lines.append("  " + "  ".join(str(c).ljust(widths[i]) for i, c in enumerate(cols)))
+                lines.append("  " + "  ".join("-" * widths[i] for i in range(len(cols))))
+            for row in rows:
+                lines.append("  " + "  ".join(str(row[i] if i < len(row) else "")[:48].ljust(widths[i]) for i in range(len(cols))))
+            if block.get("truncated"):
+                lines.append(f"  … truncated (showing {len(rows)} of {block.get('total_rows', len(rows))})")
+        elif kind == "code":
+            text = str(block.get("text") or "")
+            lines.append(text)
+            if block.get("truncated"):
+                lines.append("… truncated")
+        elif kind == "markdown":
+            lines.append(str(block.get("text") or ""))
+        elif kind == "media":
+            dims = f" {block['width']}x{block['height']}" if block.get("width") and block.get("height") else ""
+            lines.append(f"  <media {block.get('media_type')}{dims} size={block.get('size_bytes')} bytes>")
+        elif kind == "tunnel_hint":
+            state = "running" if block.get("running") else "stopped"
+            lines.append(f"  {block.get('tunnel_name') or 'tunnel'}  {block.get('forward') or ''}  [{state}]")
+            if block.get("command"):
+                lines.append(f"    $ {block['command']}")
+            if block.get("note"):
+                lines.append(f"    {block['note']}")
+        elif kind == "notice":
+            lines.append(f"  [{block.get('tone', 'info')}] {block.get('message')}")
+    return "\n".join(lines)
 
 
 def tunnel_label(item: dict[str, Any]) -> str:
@@ -129,9 +194,24 @@ def print_import_plan(
 def format_audit_event(entry: dict[str, Any]) -> str:
     when = str(entry.get("at") or "")[:19].replace("T", " ")
     kind = str(entry.get("event") or "?")
-    alias = entry.get("alias") or entry.get("credential") or entry.get("host") or "-"
+    alias = entry.get("alias") or entry.get("plugin_key") or entry.get("credential") or entry.get("host") or "-"
     detail = ""
-    if entry.get("command") is not None:
+    if entry.get("plugin_key") is not None:
+        parts = [str(entry["plugin_key"])]
+        if entry.get("operation"):
+            parts.append(f"op={entry['operation']}")
+        if entry.get("approved_sha256"):
+            parts.append(f"sha256={str(entry['approved_sha256'])[:12]}")
+        if entry.get("path"):
+            parts.append(f"path={entry['path']}")
+        if entry.get("ok") is not None:
+            parts.append(f"ok={entry['ok']}")
+        if entry.get("error_code"):
+            parts.append(f"error={entry['error_code']}")
+        if entry.get("latency_ms") is not None:
+            parts.append(f"{entry['latency_ms']}ms")
+        detail = " ".join(parts)
+    elif entry.get("command") is not None:
         command = entry["command"]
         detail = command if isinstance(command, str) else " ".join(str(item) for item in command)
     elif entry.get("returncode") is not None:
@@ -141,7 +221,7 @@ def format_audit_event(entry: dict[str, Any]) -> str:
     elif entry.get("error_code"):
         detail = f"error={entry['error_code']}"
     actor = entry.get("actor") or "cli"
-    return f"{when}  {kind:<14} {actor:<4} {alias:<18} {detail}".rstrip()
+    return f"{when}  {kind:<18} {actor:<4} {alias:<18} {detail}".rstrip()
 
 
 def add_json_option(parser: argparse.ArgumentParser) -> None:
@@ -190,6 +270,10 @@ def build_parser(prog: str = "hoploom") -> argparse.ArgumentParser:
 
     doctor = commands.add_parser("doctor", help="diagnose local dependencies and storage")
     add_json_option(doctor)
+
+    dependencies.configure_parser(
+        commands.add_parser("deps", help="plan or install local dependencies by feature")
+    )
 
     ui = commands.add_parser("web", aliases=["ui"], help="open the local management UI (ui is a compatibility alias)")
     ui.add_argument("--no-open", action="store_true", help="do not open a browser")
@@ -709,6 +793,141 @@ def build_parser(prog: str = "hoploom") -> argparse.ArgumentParser:
     config_commands = config.add_subparsers(dest="config_command", required=True)
     config_render = config_commands.add_parser("render")
     add_json_option(config_render)
+
+    preview_cmd = commands.add_parser(
+        "preview",
+        help="preview a remote file using a matched or explicit file.previewer plugin",
+    )
+    preview_cmd.add_argument("target", metavar="ALIAS:REMOTE", help="remote file reference, for example web1:/var/log/app.log")
+    preview_cmd.add_argument("--plugin", help="explicit plugin key or id")
+    preview_cmd.add_argument("--operation", help="plugin operation id (for example preview or tail)")
+    preview_cmd.add_argument("--max-bytes", type=int, default=None, help="maximum bytes to read for preview")
+    add_json_option(preview_cmd)
+
+    plugin = commands.add_parser(
+        "plugin",
+        help="manage modular file-preview and host-service plugins",
+    )
+    plugin_commands = plugin.add_subparsers(dest="plugin_command", required=True)
+
+    p_list = plugin_commands.add_parser("list", help="list builtin, official, workspace, and draft plugins")
+    p_list.add_argument("--server", help="only plugins attached to this host")
+    p_list.add_argument("--origin", choices=["builtin", "official", "workspace", "draft"])
+    p_list.add_argument("--no-drafts", action="store_true", help="hide draft plugins")
+    add_json_option(p_list)
+
+    p_show = plugin_commands.add_parser("show", help="show plugin details, manifest, and approval status")
+    p_show.add_argument("plugin", help="plugin key or id")
+    add_json_option(p_show)
+
+    p_discover = plugin_commands.add_parser("discover", help="scan local plugin directories and detect conflicts")
+    p_discover.add_argument("--no-register", action="store_true", help="report candidates without registering them")
+    add_json_option(p_discover)
+
+    p_catalog = plugin_commands.add_parser("catalog", help="list official heavy/optional plugins available to install")
+    add_json_option(p_catalog)
+
+    p_install = plugin_commands.add_parser("install", help="install a bundled official plugin into the local plugins directory")
+    p_install.add_argument("plugin", help="official plugin key (for example official.preview-data)")
+    add_json_option(p_install)
+
+    p_resolve = plugin_commands.add_parser("resolve", help="resolve matching plugins for hosts and/or a filename (local only)")
+    p_resolve.add_argument("--server", action="append", default=[], help="server alias or id; repeat as needed")
+    p_resolve.add_argument("--file", help="remote filename or path to match file.previewer plugins")
+    p_resolve.add_argument("--size", type=int, default=None, help="optional file size in bytes")
+    p_resolve.add_argument("--mime", help="optional MIME type hint")
+    p_resolve.add_argument("--capability", choices=["file.previewer", "host.service", "host.probe", "workflow.action"])
+    add_json_option(p_resolve)
+
+    p_draft = plugin_commands.add_parser("draft", help="scaffold a new draft plugin with TTL governance")
+    p_draft.add_argument("key", help="plugin key in '<namespace>.<slug>' format")
+    p_draft.add_argument("--name", help="human-readable plugin name")
+    p_draft.add_argument("--description", help="short plugin description")
+    p_draft.add_argument("--tier", choices=["declarative", "python_script"], default="declarative")
+    p_draft.add_argument("--capability", choices=["file.previewer", "host.service", "host.probe", "workflow.action"], default="host.service")
+    p_draft.add_argument("--operation", default="status", help="operation id (default: status)")
+    p_draft.add_argument("--title", default="Status", help="operation display title")
+    p_draft.add_argument("--argv", action="append", default=None, help="argv item for ssh_exec; repeat per argument")
+    p_draft.add_argument("--parser", default="raw_text", help="declarative transform parser")
+    p_draft.add_argument("--delimiter", default="|", help="delimiter for delimited_text parser")
+    p_draft.add_argument("--column", action="append", default=None, help="table column name; repeat per column")
+    p_draft.add_argument("--ext", action="append", default=None, help="file extension match for file.previewer")
+    p_draft.add_argument("--manifest-file", type=Path, help="copy a full plugin.yaml file instead of generating one")
+    p_draft.add_argument("--script-file", type=Path, help="copy a main.py entrypoint for python_script drafts")
+    p_draft.add_argument("--dep", action="append", default=None, help="PEP 508 Python dependency for python_script drafts")
+    p_draft.add_argument("--ttl-days", type=int, default=7, help="draft expiry TTL in days (default: 7)")
+    add_json_option(p_draft)
+
+    p_verify = plugin_commands.add_parser("verify", help="validate plugin manifest, capability ceilings, hash, and AST")
+    p_verify.add_argument("plugin", help="plugin key or id")
+    add_json_option(p_verify)
+
+    p_approve = plugin_commands.add_parser("approve", help="explicitly approve a plugin directory SHA-256 for execution")
+    p_approve.add_argument("plugin", help="plugin key or id")
+    p_approve.add_argument("--sha256", help="expected directory SHA-256 to guard against TOCTOU")
+    p_approve.add_argument("--yes", action="store_true", help="confirm approval non-interactively")
+    add_json_option(p_approve)
+
+    p_promote = plugin_commands.add_parser("promote", help="promote a verified draft plugin into workspace/")
+    p_promote.add_argument("plugin", help="draft plugin key or id")
+    add_json_option(p_promote)
+
+    p_attach = plugin_commands.add_parser("attach", help="attach a plugin to one or more hosts")
+    p_attach.add_argument("plugin", help="plugin key or id")
+    p_attach.add_argument("servers", nargs="+", metavar="SERVER")
+    p_attach.add_argument("--config", help="JSON object of non-sensitive per-host plugin overrides")
+    add_json_option(p_attach)
+
+    p_detach = plugin_commands.add_parser("detach", help="detach a plugin from one or more hosts")
+    p_detach.add_argument("plugin", help="plugin key or id")
+    p_detach.add_argument("servers", nargs="+", metavar="SERVER")
+    add_json_option(p_detach)
+
+    p_enable = plugin_commands.add_parser("enable", help="enable a disabled plugin")
+    p_enable.add_argument("plugin", help="plugin key or id")
+    add_json_option(p_enable)
+
+    p_disable = plugin_commands.add_parser("disable", help="disable a plugin without removing it")
+    p_disable.add_argument("plugin", help="plugin key or id")
+    add_json_option(p_disable)
+
+    p_remove = plugin_commands.add_parser("remove", help="unregister a non-builtin plugin")
+    p_remove.add_argument("plugin", help="plugin key or id")
+    p_remove.add_argument("--delete-files", action="store_true", help="also delete local files under plugins/")
+    p_remove.add_argument("--yes", action="store_true")
+    add_json_option(p_remove)
+
+    p_run = plugin_commands.add_parser("run", help="invoke one host plugin operation")
+    p_run.add_argument("server", help="host alias or id")
+    p_run.add_argument("plugin", help="plugin key or id")
+    p_run.add_argument("--operation", default=None, help="operation id (defaults to first declared operation)")
+    p_run.add_argument("--param", action="append", default=[], metavar="KEY=VALUE", help="operation parameter; repeat as needed")
+    p_run.add_argument("--allow-mutating", action="store_true", help="explicitly confirm a mutating operation")
+    add_json_option(p_run)
+
+    p_deps_plan = plugin_commands.add_parser("deps-plan", help="plan isolated virtualenv dependencies for a plugin")
+    p_deps_plan.add_argument("plugin", help="plugin key or id")
+    add_json_option(p_deps_plan)
+
+    p_deps_install = plugin_commands.add_parser("deps-install", help="create/update a plugin's isolated virtualenv")
+    p_deps_install.add_argument("plugin", help="plugin key or id")
+    p_deps_install.add_argument("--timeout", type=int, default=300)
+    add_json_option(p_deps_install)
+
+    p_prune = plugin_commands.add_parser("prune-drafts", help="clean up expired draft plugins (or all with --all)")
+    p_prune.add_argument("--all", action="store_true", help="remove all drafts even if not yet expired")
+    add_json_option(p_prune)
+
+    p_export = plugin_commands.add_parser("export", help="deterministically export workspace plugins and host bindings without secrets")
+    p_export.add_argument("--output", type=Path, help="destination file (default: stdout)")
+    add_json_option(p_export)
+
+    p_import = plugin_commands.add_parser("import", help="preview or import a plugin export bundle (never auto-approves Tier B)")
+    p_import.add_argument("source", nargs="?", default="-", help="bundle file, or - for stdin")
+    p_import.add_argument("--apply", action="store_true")
+    p_import.add_argument("--overwrite", action="store_true")
+    add_json_option(p_import)
+
     return parser
 
 
@@ -959,12 +1178,13 @@ def run_doctor(database: Database) -> dict[str, Any]:
         "original_config": {"ok": True, "path": str(original_ssh_config_path())},
         "managed_config": {"ok": True, "path": str(managed_ssh_config_path())},
         "agent_skill": skill_link_status(),
-        "mount": mount_capability(),
-        "mosh": mosh_capability(),
-        "geoip": geoip_capability(),
+        "mount": {**mount_capability(), "required": False},
+        "mosh": {**mosh_capability(), "required": False},
+        "geoip": {**geoip_capability(), "required": False},
         "tunnels": _tunnel_health(),
         "audit": _audit_health(),
         "executor": executor_status(),
+        "plugins": ApplicationServices(database).plugins.health_summary(),
     }
     try:
         checks["vault"] = {"ok": True, **get_vault().diagnose()}
@@ -976,11 +1196,39 @@ def run_doctor(database: Database) -> dict[str, Any]:
             checks[module] = {"ok": True}
         except ImportError:
             checks[module] = {"ok": False, "message": "run scripts/bootstrap"}
-    checks["ok"] = all(item.get("ok", False) for item in checks.values() if isinstance(item, dict))
+    for name in ("ssh", "sftp", "ssh_keygen", "fastapi", "uvicorn", "webauthn", "argon2", "mount", "mosh", "geoip"):
+        if not checks[name]["ok"]:
+            feature = name if name in {"mount", "mosh", "geoip"} else "core"
+            checks[name]["dependency_plan"] = [
+                "hoploom",
+                "deps",
+                "plan",
+                "--feature",
+                feature,
+                "--json",
+            ]
+    checks["warnings"] = [
+        {"check": name, "message": item.get("message", "Optional capability is unavailable")}
+        for name, item in checks.items()
+        if isinstance(item, dict) and not item.get("required", True) and not item.get("ok", False)
+    ]
+    # Optional capabilities keep their real availability without failing setup.
+    # Checks are required by default so new core failures cannot be overlooked.
+    checks["ok"] = all(
+        item.get("ok", False)
+        for item in checks.values()
+        if isinstance(item, dict) and item.get("required", True)
+    )
     return checks
 
 
 def handle(args: argparse.Namespace) -> int:
+    if args.command == "deps":
+        # This branch intentionally precedes Database() so dependency repair
+        # remains usable when local application state is unavailable.
+        result = dependencies.run(args)
+        dependencies.emit_report(result, as_json=args.json)
+        return 0 if result["ok"] else 1
     database = Database()
     services = ApplicationServices(
         database, runner_factory=lambda: SSHRunner(database),
@@ -1603,6 +1851,195 @@ def handle(args: argparse.Namespace) -> int:
         path = services.render_config()
         emit({"path": str(path)}, as_json=args.json)
         return 0
+    if args.command == "preview":
+        alias, remote_path = parse_remote_ref(args.target)
+        if alias is None:
+            raise ValidationError("preview expects ALIAS:REMOTE, for example web1:/var/log/app.log")
+        result = services.plugins.preview_file(
+            alias,
+            remote_path,
+            plugin_identifier=args.plugin,
+            operation_id=args.operation,
+            max_bytes=args.max_bytes,
+            actor="cli",
+        )
+        if args.json:
+            emit(result, as_json=True)
+        else:
+            print(format_plugin_view(result))
+        return 0
+    if args.command == "plugin":
+        pservice = services.plugins
+        sub = args.plugin_command
+        if sub == "list":
+            result = pservice.list(
+                server_identifier=args.server,
+                origin=args.origin,
+                include_drafts=not args.no_drafts,
+            )
+            emit(result, as_json=args.json)
+            return 0
+        if sub == "show":
+            emit(pservice.get(args.plugin), as_json=args.json)
+            return 0
+        if sub == "discover":
+            result = pservice.discover(register=not args.no_register)
+            emit(result, as_json=args.json)
+            return 0 if result["ok"] else 1
+        if sub == "catalog":
+            emit(pservice.official_catalog(), as_json=args.json)
+            return 0
+        if sub == "install":
+            emit(pservice.install_official(args.plugin), as_json=args.json)
+            return 0
+        if sub == "resolve":
+            result = pservice.resolve(
+                server_identifiers=args.server or None,
+                filename=args.file,
+                size_bytes=args.size,
+                mime_type=args.mime,
+                capability=args.capability,
+            )
+            emit(result, as_json=args.json)
+            return 0
+        if sub == "draft":
+            manifest_yaml = args.manifest_file.read_text(encoding="utf-8") if args.manifest_file else None
+            script_code = args.script_file.read_text(encoding="utf-8") if args.script_file else None
+            result = pservice.draft(
+                key=args.key,
+                name=args.name,
+                description=args.description,
+                tier=args.tier,
+                capability=args.capability,
+                operation_id=args.operation,
+                operation_title=args.title,
+                argv=args.argv,
+                parser=args.parser,
+                delimiter=args.delimiter,
+                columns=args.column,
+                extensions=args.ext,
+                manifest_yaml=manifest_yaml,
+                script_code=script_code,
+                python_dependencies=args.dep,
+                ttl_days=args.ttl_days,
+            )
+            emit(result, as_json=args.json)
+            return 0
+        if sub == "verify":
+            result = pservice.verify(args.plugin)
+            emit(result, as_json=args.json)
+            return 0 if result["ok"] else 1
+        if sub == "approve":
+            verified = pservice.verify(args.plugin)
+            if not verified["ok"]:
+                emit(verified, as_json=args.json)
+                return 1
+            digest = verified["content_sha256"]
+            plugin_info = verified["plugin"]
+            if not confirm(
+                f"Approve plugin {plugin_info['plugin_key']} ({plugin_info['tier']}) SHA-256 {digest}?",
+                args.yes,
+            ):
+                raise DatabaseError(
+                    "approval cancelled; review the plugin files and confirm in a terminal or pass --yes"
+                )
+            result = pservice.approve(args.plugin, expected_sha256=args.sha256 or digest, actor="cli")
+            emit(result, as_json=args.json)
+            return 0
+        if sub == "promote":
+            emit(pservice.promote(args.plugin, actor="cli"), as_json=args.json)
+            return 0
+        if sub == "attach":
+            config_obj = None
+            if args.config:
+                try:
+                    config_obj = json.loads(args.config)
+                except ValueError as exc:
+                    raise ValidationError("--config must be a valid JSON object") from exc
+            emit(pservice.attach(args.plugin, args.servers, config=config_obj), as_json=args.json)
+            return 0
+        if sub == "detach":
+            emit(pservice.detach(args.plugin, args.servers), as_json=args.json)
+            return 0
+        if sub == "enable":
+            emit(pservice.set_enabled(args.plugin, True), as_json=args.json)
+            return 0
+        if sub == "disable":
+            emit(pservice.set_enabled(args.plugin, False), as_json=args.json)
+            return 0
+        if sub == "remove":
+            if not confirm(f"Remove plugin {args.plugin}?", args.yes):
+                raise DatabaseError("removal cancelled; use --yes for non-interactive removal")
+            emit(pservice.remove(args.plugin, delete_files=args.delete_files), as_json=args.json)
+            return 0
+        if sub == "run":
+            parsed_params: dict[str, Any] = {}
+            for item in args.param:
+                if "=" not in item:
+                    raise ValidationError(f"invalid --param {item!r}; expected KEY=VALUE")
+                k, v = item.split("=", 1)
+                parsed_params[k.strip()] = v
+            result = pservice.invoke(
+                args.server,
+                args.plugin,
+                operation_id=args.operation,
+                params=parsed_params,
+                actor="cli",
+                allow_mutating=args.allow_mutating,
+            )
+            if args.json:
+                emit(result, as_json=True)
+            else:
+                print(format_plugin_view(result))
+            return 0
+        if sub == "deps-plan":
+            result = pservice.deps_plan(args.plugin)
+            emit(result, as_json=args.json)
+            return 0
+        if sub == "deps-install":
+            result = pservice.deps_install(args.plugin, timeout=args.timeout)
+            emit(result, as_json=args.json)
+            return 0 if result["ok"] else 1
+        if sub == "prune-drafts":
+            emit(pservice.prune_drafts(include_all=args.all), as_json=args.json)
+            return 0
+        if sub == "export":
+            from . import portable
+
+            bundle = portable.export_plugin_bundle(database)
+            if args.output is None:
+                if args.json:
+                    emit(bundle, as_json=True)
+                else:
+                    sys.stdout.write(portable.dump_document(bundle))
+                return 0
+            path = portable.write_document(bundle, args.output)
+            emit(
+                {
+                    "ok": True,
+                    "path": str(path),
+                    "workspace_plugins": len(bundle["workspace_plugins"]),
+                    "host_bindings": len(bundle["host_bindings"]),
+                },
+                as_json=args.json,
+            )
+            return 0
+        if sub == "import":
+            from . import portable
+
+            if args.source == "-":
+                text = sys.stdin.read()
+                if not text.strip():
+                    raise ValidationError("no plugin export bundle on standard input")
+                bundle = portable.load_plugin_bundle_text(text)
+            else:
+                bundle = portable.load_plugin_bundle(args.source)
+            result = portable.import_plugin_bundle(
+                bundle, database, apply=args.apply, overwrite=args.overwrite
+            )
+            emit(result, as_json=args.json)
+            return 0
+        return 2
     return 2
 
 
@@ -1624,11 +2061,15 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "hoploom") -> int:
         args.remote_command = remote_command
     try:
         return handle(args)
-    except (ValidationError, VaultError, DatabaseError, SSHConfigError, SSHError, OperationError, ValueError) as exc:
+    except (ValidationError, VaultError, DatabaseError, SSHConfigError, SSHError, OperationError, PluginError, ValueError) as exc:
         as_json = bool(getattr(args, "json", False))
         if as_json:
-            print(json.dumps({"ok": False, "error": exc.__class__.__name__, "message": str(exc),
-                              **({"error_code": exc.code} if isinstance(exc, OperationError) else {})}, ensure_ascii=False))
+            payload: dict[str, Any] = {"ok": False, "error": exc.__class__.__name__, "message": str(exc)}
+            if isinstance(exc, OperationError):
+                payload["error_code"] = exc.code
+            elif getattr(exc, "error_code", None):
+                payload["error_code"] = exc.error_code
+            print(json.dumps(payload, ensure_ascii=False))
         else:
             print(f"error: {exc}", file=sys.stderr)
         return 2

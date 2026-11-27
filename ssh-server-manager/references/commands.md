@@ -13,8 +13,10 @@ and checks for the pinned Rust toolchain before building. The venv's installed
 entry points take precedence over same-named Skill source modules.
 
 ```bash
-./scripts/bootstrap
+./scripts/bootstrap [--dev] [--rebuild] [--installer auto|uv|pip] [--python PATH_OR_UV_VERSION]
 ./scripts/hoploom doctor [--json]
+./scripts/hoploom deps plan [--feature core|mount|mosh|geoip ...] [--json]
+./scripts/hoploom deps install [--feature core|mount|mosh|geoip ...] [--timeout SECONDS] [--json]
 ./scripts/hoploom web [--port PORT] [--no-open --url-file PATH]
 ./scripts/hoploom web --credential ALIAS [--port PORT] [--no-open --url-file PATH]
 ./scripts/hoploom web --status [--json]
@@ -24,6 +26,31 @@ entry points take precedence over same-named Skill source modules.
 ./scripts/hoploom ui --status [--json]
 ./scripts/hoploom ui --stop [--json]
 ```
+
+`doctor` returns `0` with top-level `ok: true` when required local checks pass;
+required failures return `1`. The `mount`, `mosh`, and `geoip` rows are optional
+(`required: false`): an unavailable capability retains `ok: false` and appears
+in the `warnings` list as a `check`/`message` pair, without failing setup.
+Report those as optional limitations and continue onboarding; install or
+configure them only when needed for the user's requested task.
+Failed dependency rows in `doctor --json` include a `dependency_plan` argv list
+for the corresponding `deps plan` command.
+
+`deps` defaults to core dependencies only. Repeat `--feature` to select more
+than one capability. `plan` is read-only and exits `0` when the plan is
+generated, even if `ready` is false. `install` executes only built-in local
+recipes, skips satisfied dependencies, stops a feature at a manual or failed
+step, and rechecks. It exits `0` only when all selected features are ready;
+otherwise it exits `1`. Invalid arguments exit `2`. Statuses are `ready`,
+`installable`, `needs_attention`, `unsupported`, and `failed`. The per-step
+timeout defaults to 600 seconds and accepts 1–1800. Installer output is not
+echoed because package-index configuration may contain credentials.
+
+These commands do not read the inventory or vault, install remote software, or
+silently modify a global Python. If the full CLI cannot import, run
+`python -m ssh_server_manager.dependencies ...` from the Skill's `scripts/`
+directory. `bootstrap --dev` adds test dependencies; `bootstrap --rebuild`
+archives a broken source `.venv` before creating its replacement.
 
 `web` is the browser-shell entry point; `ui` is a compatibility alias with
 identical options. Both open the bundled modern React UI and share one managed runtime
@@ -287,6 +314,61 @@ refuse symlinks when the target size cannot be verified. These HTTP options add
 no CLI commands or flags: CLI transfers have no web size cap, and CLI `put`
 retains its existing remote-replacement behavior.
 
+## File preview
+
+```bash
+./scripts/hoploom preview ALIAS:REMOTE [--plugin KEY] [--operation OP] [--max-bytes BYTES] [--json]
+```
+
+Preview a remote file through the matching `file.previewer` plugin without
+downloading the whole file. When `--plugin` is omitted, Hoploom resolves the
+highest-priority ready previewer matching the filename/extension (falling back
+to `official.preview-text` or `official.preview-media`). `--operation` selects
+an alternate operation (such as `tail` on `official.preview-text`) and
+`--max-bytes` bounds the read; on SFTP-only/jailed hosts, files exceeding the
+safe staging limit fail explicitly with `range_unsupported_on_sftp_only_host`.
+
+## Plugins
+
+```bash
+./scripts/hoploom plugin list [--server ALIAS] [--origin builtin|official|workspace|draft] [--no-drafts] [--json]
+./scripts/hoploom plugin show KEY [--json]
+./scripts/hoploom plugin discover [--no-register] [--json]
+./scripts/hoploom plugin catalog [--json]
+./scripts/hoploom plugin install KEY [--json]
+./scripts/hoploom plugin resolve [--server ALIAS ...] [--file NAME] [--size BYTES] [--mime TYPE] [--capability CAP] [--json]
+./scripts/hoploom plugin draft KEY [--name NAME] [--description TEXT] [--tier declarative|python_script]
+  [--capability CAP] [--operation ID] [--title TITLE] [--argv ARG ...] [--parser PARSER]
+  [--delimiter DELIM] [--column COL ...] [--ext EXT ...] [--manifest-file PATH] [--script-file PATH]
+  [--dep PKG ...] [--ttl-days N] [--json]
+./scripts/hoploom plugin verify KEY [--json]
+./scripts/hoploom plugin approve KEY [--sha256 HASH] [--yes] [--json]
+./scripts/hoploom plugin promote KEY [--json]
+./scripts/hoploom plugin attach KEY SERVER [SERVER ...] [--config JSON] [--json]
+./scripts/hoploom plugin detach KEY SERVER [SERVER ...] [--json]
+./scripts/hoploom plugin enable KEY [--json]
+./scripts/hoploom plugin disable KEY [--json]
+./scripts/hoploom plugin remove KEY [--delete-files] [--yes] [--json]
+./scripts/hoploom plugin run ALIAS KEY [--operation ID] [--param KEY=VALUE ...] [--allow-mutating] [--json]
+./scripts/hoploom plugin deps-plan KEY [--json]
+./scripts/hoploom plugin deps-install KEY [--timeout SECONDS] [--json]
+./scripts/hoploom plugin prune-drafts [--all] [--json]
+./scripts/hoploom plugin export [--output PATH] [--json]
+./scripts/hoploom plugin import [FILE|-] [--apply] [--overwrite] [--json]
+```
+
+`list`, `show`, `discover`, `catalog`, and `resolve` are strictly local and
+never contact remote hosts or the vault. `draft` stages a plugin under
+`<SSM_DATA_DIR>/plugins/drafts/` with a default 7-day TTL; `verify` checks
+manifest schema, limits, and Tier B static AST warnings; `approve` locks a
+Tier B plugin to its current directory SHA-256 (any later edit invalidates
+approval); `promote` moves a verified (and, for Tier B, approved) draft into
+active state. `deps-plan` and `deps-install` manage per-plugin isolated Python
+environments under `<SSM_DATA_DIR>/plugins/envs/` using `uv` with a
+`venv + pip` fallback. `plugin export` / `plugin import` use the separate
+`hoploom.plugins.export` v1 format and never auto-approve Tier B plugins on
+import.
+
 ## Mounting
 
 ```bash
@@ -391,8 +473,11 @@ custom command must support MCP; old `serverctl 0.7.0` does not.
 ```
 
 Only for clients that cannot read this Skill. Read-only unless `--allow-remote`
-(adds `test_host`) and `--allow-exec` with at least one `--allow-command` glob
-(adds `run_command`, argv-only). There is no reveal tool and no secret in any
+(adds `test_host`, `preview_file`, `invoke_plugin`) and `--allow-exec` with at
+least one `--allow-command` glob (adds `run_command`, argv-only, and enables
+read-only `ssh_exec` plugin operations matching the allowlist). `resolve_plugins`
+is included in the default local read-only set. Mutating plugin operations are
+always refused over MCP. There is no reveal tool and no secret in any
 result. `mcp tools` lists what a policy exposes before you wire up a client, and
 every acting call is audited under actor `mcp`. Do not start it in a terminal a
 human is using for anything else: stdout is the protocol channel.

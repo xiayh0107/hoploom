@@ -137,6 +137,34 @@ person chose to work; they are not a cache of the remote filesystem, are never
 verified against it, and their presence is not evidence that a path still
 exists.
 
+## Modular plugins
+
+SQLite schema 9 adds the `plugins` and `server_plugins` tables (with indexes on
+`plugin_key_norm`, `lifecycle`, `expires_at`, and `(server_id, plugin_id)`).
+Existing databases migrate atomically from schema 8 -> 9 without disturbing
+hosts, credentials, paths, tunnels, or skill bindings.
+
+- `plugins` stores each plugin's case-insensitively unique `plugin_key`,
+  `name`, `version`, `tier` (`declarative` or `python_script`), `origin`
+  (`builtin`, `official`, `workspace`, `draft`), `lifecycle` (`active`,
+  `draft`, `disabled`, or `expired`), `priority`, `capabilities_json`, `root_path`,
+  `content_sha256`, nullable `approved_sha256` and `approved_at`,
+  `manifest_json`, nullable `expires_at`, `last_used_at`, and timestamps.
+- `server_plugins` stores many-to-many host bindings referencing stable
+  `server_id` and `plugin_id` foreign keys, plus optional `enabled` flag and
+  non-secret `config_json`. Renaming a host preserves its plugin bindings;
+  deleting a host cascades its `server_plugins` rows.
+- Draft plugins default to a 7-day TTL (`expires_at`). Expired drafts are
+  excluded from active resolution and cleaned up with `hoploom plugin
+  prune-drafts`.
+- Plugin directories live under `<SSM_DATA_DIR>/plugins/` (`drafts/`,
+  `installed/`, `envs/`) plus optional `SSM_PLUGINS_DIR` discovery roots.
+  Builtin and official catalog manifests ship as package data inside
+  `ssh_server_manager/builtin_plugins/` and `ssh_server_manager/official_plugins/`.
+- Plugin export/import uses its own `hoploom.plugins.export` v1 document so
+  `hoploom export` (`ssh-server-manager.export` v1) remains byte-identical.
+  Imported Tier B plugins arrive unapproved (`approved_sha256 = null`).
+
 ## SSH config
 
 Render managed entries first, then include each imported host's selected source

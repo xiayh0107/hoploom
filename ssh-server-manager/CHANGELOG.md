@@ -2,6 +2,56 @@
 
 ## Unreleased
 
+- Add a modular plugin architecture and bounded remote file preview across the
+  CLI, local Web UI, MCP server, and `dsh-hoploom` embedded panel
+  (SQLite schema 8 -> 9 with `plugins` and `server_plugins`, plus
+  `hoploom preview` and `hoploom plugin ...` subcommands):
+  - Ship 7 built-in zero-dependency Tier A (`declarative`) plugins
+    (`official.preview-text`, `official.preview-media`,
+    `official.service-gpu`, `official.service-docker`,
+    `official.service-systemd`, `official.service-slurm`,
+    `official.service-webui-tunnel`) plus 3 install-on-demand official Tier B
+    (`python_script`) heavy-data previewers (`official.preview-archive`,
+    `official.preview-data`, `official.preview-document`) with isolated
+    per-plugin Python environments (`uv` with `venv + pip` fallback).
+  - Add dual-channel bounded file slicing (`file_slice`) and ephemeral
+    read-only staging (`file_stage`), failing explicitly with
+    `range_unsupported_on_sftp_only_host` on oversized SFTP-only hosts rather
+    than downloading full files.
+  - Enforce out-of-process Tier B execution (`<python> -I`) with sanitized
+    environments, SHA-256 directory approval locks (rejecting symlinks and
+    blocking execution on post-approval edits), `file.previewer` capability
+    ceilings, 7-day draft TTL with `prune-drafts`, separate
+    `hoploom.plugins.export` v1 bundles (keeping `ssh-server-manager.export`
+    v1 byte-identical), and payload-free audit records.
+  - Add the Web UI **Plugins** hub (`#/plugins`), **Files** explicit preview
+    drawer, **Host details** Services card, and typed `PluginBlockRenderer`
+    within existing gzip budgets and strict CSP (`img-src 'self' data: blob:`),
+    preserving zero implicit remote calls on inventory load, directory listing,
+    row selection, or opening host details.
+  - Extend `hoploom mcp serve` with `resolve_plugins` (default read-only),
+    `preview_file`, and read-only `invoke_plugin` (respecting `--allow-remote`,
+    `--allow-exec`, and `--allow-command`, and always refusing mutating plugin
+    operations). See [Plugins & Preview](docs/plugins.md).
+
+- Add feature-based local dependency planning and installation with
+  `hoploom deps plan/install` (core by default; mount, mosh and GeoIP on
+  request). Plans choose supported platform recipes and distinguish automatic,
+  manual, and unsupported steps; installs use bounded noninteractive commands
+  and recheck availability. Neither command reads the inventory or vault.
+- Improve source bootstrap recovery: prefer existing uv, allow interpreter
+  selection, verify the isolated `.venv`, install runtime dependencies by
+  default, add test dependencies only with `--dev`, and preserve a broken
+  environment with `--rebuild` instead of deleting it.
+
+- Fix first-run health checks reporting installation failure when optional
+  `mount`, `mosh`, or `geoip` capabilities are unavailable (#21). `doctor`
+  marks these rows `required: false`, preserves their availability and
+  messages, and summarizes limitations in `warnings`. Only required checks
+  determine top-level `ok` and the exit code, so both one-line installers
+  complete with optional warnings while still stopping on required failures.
+  Agent onboarding now continues without installing unused optional features.
+
 ## 0.12.1 — 2026-11-12
 
 - Wait for Windows descendant process handles to signal before reporting a

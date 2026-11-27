@@ -40,6 +40,20 @@ still needs to support MCP. Secret entry remains in the human's UI or terminal.
   is incomplete. For a genuinely new CLI installation use `pipx install
   hoploom` (or `uv tool install hoploom`). Never install the unrelated PyPI
   package `serverctl`. There is no `sshsm` binary.
+- For dependency problems, use `hoploom deps plan --json` first. The default
+  `core` plan repairs the local Python/OpenSSH prerequisites; select
+  `--feature mount`, `--feature mosh`, or `--feature geoip` only when the task
+  needs that capability. Read the returned `status`, `steps`, and `notes`, then
+  run `hoploom deps install` with the same feature flags during the user's
+  installation request. The backend owns the recipes: do not invent package
+  names, install every optional feature, switch to global pip, or retry an
+  unchanged failure. Installation rechecks the result; a child package
+  manager exiting zero is not proof that a feature is ready.
+- Treat `needs_attention` as a concrete human/environment step (driver approval,
+  administrator authorization, local GeoIP data, or PATH/ownership repair),
+  and `unsupported` as a platform limitation. Installing a local mosh client
+  does not install `mosh-server` or change a host firewall. These commands are
+  local only and never read the host inventory or vault.
 - Start every host task with `hoploom server list --json` and match the
   user's wording to an alias; users abbreviate aliases or describe hosts in
   other languages.
@@ -70,6 +84,13 @@ still needs to support MCP. Secret entry remains in the human's UI or terminal.
 Do not treat a successful `hoploom doctor` as the end of an installation or
 configuration task. Installation is capability injection; onboarding is
 complete only when the user understands what they can now ask you to do.
+
+The top-level `doctor` `ok` and exit code reflect required local checks.
+`mount`, `mosh`, and `geoip` are optional: their rows have `required: false`,
+and unavailable capabilities keep `ok: false` with details in `warnings`
+without failing the installation. Mention these briefly and continue onboarding
+when required checks pass. Install or configure optional capabilities only when
+needed for the user's requested task, not just to make every row green.
 
 After `doctor` succeeds:
 
@@ -117,10 +138,16 @@ this skill directory:
 ```
 
 For a released Skill, repair missing dependencies by re-running the one-line
-installer, which installs the published wheel and matching Skill tag. Only a
-source checkout should run `./scripts/bootstrap`; it requires the pinned Rust
-toolchain. Keep the existing install-path overrides. Read `references/commands.md`
-for the complete command surface.
+installer, which installs the published wheel and matching Skill tag, or run
+the standard-library recovery entry point from this Skill's `scripts/`
+directory: `python -m ssh_server_manager.dependencies plan --json`, then
+`... install --json`. Only a source checkout should run `./scripts/bootstrap`;
+it requires the pinned Rust toolchain (unless `--wheel VERSION` is passed),
+prefers an existing `uv`, installs runtime dependencies only, and verifies the
+isolated `.venv` (`--dev` for tests, `--installer uv --python 3.13` to select a
+new interpreter, and `--rebuild` to preserve a broken `.venv` before replacing
+it). Keep the existing install-path overrides. Read `references/commands.md` for
+the complete command surface.
 Use `references/troubleshooting.md` when a UI port, remote command, file stream,
 or externally published service behaves unexpectedly.
 
@@ -204,6 +231,8 @@ Saved metadata can omit an encrypted key's fingerprint until validation.
 - To record a user or agent observation, use `hoploom server note <alias> --text "..." --append --json`; notes are local metadata and must never contain secrets.
 - To find where a host keeps its files, run `hoploom path resolve <alias> [<alias> ...] --json` before browsing or transferring. It reports the directories the user saved, in one read and without connecting; identical paths across hosts arrive grouped under `applies_to`.
 - To browse a host's files visually, run `hoploom ui`, choose the host under **Files**, and start from its remote home directory.
+- To preview a remote file without downloading the whole file, run `hoploom preview <alias>:/remote/path [--plugin KEY] [--operation OP] [--max-bytes N] --json`. Prefer `preview` over `exec -- cat` for bounded logs, code, media, archives, tabular data, and documents.
+- To check for reusable host service plugins or file previewers before inventing a custom command, run `hoploom plugin resolve --server <alias> [--file NAME] --json`, then execute a ready operation with `hoploom plugin run <alias> <plugin_key> [--operation ID] --json`. For a simple one-off command, prefer plain `hoploom exec`; draft a new plugin (`hoploom plugin draft <key> ...`) only when the user wants a reusable structured view or parser.
 - To copy one file, run `hoploom get <alias>:/remote/path ./local` or `hoploom put ./local <alias>:/remote/path`. Never use `scp`, `rsync`, or `sftp` against a managed host — they cannot see the vault and will prompt or fail.
 - To open a remote directory in a local editor, run `hoploom mount <alias>:/remote/path`. Check the `mount` row of `hoploom doctor` first: mounting needs macFUSE, libfuse, or SSHFS-Win, and if it is missing report that rather than retrying.
 - To open a live shell, hand `hoploom connect <alias>` to the user's own terminal — see **When the user says "connect"** below. Do not run `connect` from an agent tool call.
@@ -366,6 +395,11 @@ test ALIAS --json` confirms the host from your side.
 9. Fail closed on host-skill ambiguity or stale registrations. Never choose
    between same-name paths, silently substitute a missing skill, or reuse a
    skill resolved for a previous host.
+10. Never run or self-approve unapproved Tier B (`python_script`) plugins.
+    Agents may create read-only Tier A (`declarative`) drafts or stage a Tier B
+    draft and run `hoploom plugin verify`, but Tier B execution and promotion
+    always require explicit human approval (`hoploom plugin approve` or the Web
+    UI) pinned to the directory SHA-256. Never store secrets in plugin configs.
 
 ## Managed data
 
@@ -506,3 +540,32 @@ host-bound guidance.
 skill body. A binding does not install a skill or grant remote authority. If
 resolution reports `missing`, `invalid`, or `name_mismatch`, do not borrow
 instructions from another path or host; report the routing failure.
+
+## Modular plugins and remote file preview
+
+Built-in Tier A (`declarative`) plugins cover bounded text and image previews
+(`official.preview-text`, `official.preview-media`) plus common read-only host
+services (`official.service-gpu`, `official.service-docker`,
+`official.service-systemd`, `official.service-slurm`,
+`official.service-webui-tunnel`). Official Tier B (`python_script`) catalog
+plugins (`official.preview-archive`, `official.preview-data`,
+`official.preview-document`) can be installed on demand with
+`hoploom plugin install` and optional isolated environments via
+`hoploom plugin deps-plan` / `deps-install`.
+
+Rules for agents using plugins:
+
+- Use plain `hoploom exec` for quick one-off checks. Reach for
+  `hoploom plugin resolve` / `hoploom plugin run` when a matching service plugin
+  is attached or the user asks for structured telemetry, and reach for
+  `hoploom preview` for bounded remote file inspection.
+- When creating a reusable plugin for a recurring workflow, prefer a read-only
+  Tier A declarative draft (`hoploom plugin draft <key> ...`) with a 7-day
+  default TTL, then validate it with `hoploom plugin verify <key>`.
+- Never attempt to bypass SHA-256 approval for a Tier B `python_script` plugin:
+  hand `hoploom plugin approve <key>` (or the **Plugins** view in `hoploom ui`)
+  to the human so they review the script and approve its exact content hash.
+- In MCP mode, `resolve_plugins` is local and read-only; `preview_file` and
+  `invoke_plugin` require `--allow-remote` (and `ssh_exec` plugins also require
+  `--allow-exec` plus a matching `--allow-command` glob); mutating plugin
+  operations are always refused via MCP.

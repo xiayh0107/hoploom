@@ -23,6 +23,8 @@ from .credential_lock import credential_lock
 from .credential_keys import read_snapshot, load_snapshot
 from .importer import apply_import, preview_import
 from .paths import managed_ssh_config_path
+from .plugin_service import PluginService
+from .remote_files import validate_web_file_path
 from .service import CredentialService, SkillService
 from .ssh_config import render_config, validate_include_source
 from .ssh_runner import SSHError, SSHRunner, TRANSFER_TIMEOUT_GRACE
@@ -59,9 +61,16 @@ def _interrupts_deferred() -> Iterator[None]:
 
 
 class HostService:
-    def __init__(self, database: Database, render: Callable[[], Path]) -> None:
+    def __init__(
+        self,
+        database: Database,
+        render: Callable[[], Path],
+        *,
+        plugins: PluginService | None = None,
+    ) -> None:
         self.database = database
         self.render = render
+        self._plugins = plugins
 
     def list(self, *, query: str | None = None, tag: str | None = None) -> list[dict[str, Any]]:
         hosts = self.database.list_servers()
@@ -128,11 +137,17 @@ class HostService:
 
     def workspace(self, identifier: str) -> dict[str, Any]:
         host = self.get(identifier)
+        bound_plugins = (
+            self._plugins.list(server_identifier=host["id"], include_drafts=True)
+            if self._plugins is not None
+            else []
+        )
         return {
             "host": host,
             "credential": self.database.get_credential(host["credential_id"]) if host["credential_id"] else None,
             "paths": self.database.list_server_paths(host["id"]),
             "skills": SkillService(self.database).list(host["id"]),
+            "plugins": bound_plugins,
         }
 
     def create(self, **payload: Any) -> dict[str, Any]:
@@ -249,6 +264,11 @@ class FileService:
 
     def resolve_paths(self, identifiers: list[str]) -> dict[str, Any]:
         return self.database.resolve_server_paths(identifiers)
+
+    @staticmethod
+    def validate_preview_path(remote_path: str) -> str:
+        """Validate a remote file path before dispatching a preview request."""
+        return validate_web_file_path(remote_path)
 
 
 class DiagnosticsService:
@@ -750,7 +770,8 @@ class ApplicationServices:
                 runner.close()
         self.close = close
         self.render_config = lambda: (config_renderer or render_config)(database)
-        self.hosts = HostService(database, self.render_config)
+        self.plugins = PluginService(database, self.runner)
+        self.hosts = HostService(database, self.render_config, plugins=self.plugins)
         self.tunnels = TunnelService(database)
         self.audit = AuditService(database)
         self.files = FileService(database, self.runner, self.operations)

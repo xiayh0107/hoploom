@@ -120,3 +120,46 @@ def cache_dir() -> Path:
 
 def asset_dir() -> Path:
     return Path(__file__).resolve().parent / "assets" / "ui"
+
+
+def builtin_plugins_dir() -> Path:
+    return Path(__file__).resolve().parent / "builtin_plugins"
+
+
+def official_plugins_dir() -> Path:
+    return Path(__file__).resolve().parent / "official_plugins"
+
+
+def plugins_dir() -> Path:
+    override = os.environ.get("SSM_PLUGINS_DIR")
+    if override:
+        base = Path(override).expanduser().resolve()
+    else:
+        base = data_dir() / "plugins"
+    return ensure_private_dir(base)
+
+
+def plugin_workspace_dir() -> Path:
+    return ensure_private_dir(plugins_dir() / "workspace")
+
+
+def plugin_drafts_dir() -> Path:
+    return ensure_private_dir(plugins_dir() / "drafts")
+
+
+def plugin_installed_dir() -> Path:
+    return ensure_private_dir(plugins_dir() / "installed")
+
+
+def plugin_envs_dir() -> Path:
+    return ensure_private_dir(plugins_dir() / "envs")
+
+
+def plugin_stage_dir(request_id: str | None = None) -> Path:
+    root = ensure_private_dir(runtime_dir() / "plugin-stage")
+    if request_id is None:
+        return root
+    token = str(request_id).strip()
+    if not token or "/" in token or "\\" in token or token in {".", ".."}:
+        raise ValueError("plugin stage request id must be a single path segment")
+    return ensure_private_dir(root / token)

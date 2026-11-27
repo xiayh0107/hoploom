@@ -1,11 +1,13 @@
-import {useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent} from 'react';
+import {lazy, Suspense, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent} from 'react';
 import {api, ApiError, json, segment} from '../api';
 import {useDialogState} from '../hooks';
-import type {Credential, DirectoryEnrichment, DirectoryEnrichmentEntry, DirectoryEntry, DirectoryListing, Host, RuntimeInfo, SavedPath} from '../types';
+import type {Credential, DirectoryEnrichment, DirectoryEnrichmentEntry, DirectoryEntry, DirectoryListing, FilePreviewMatch, Host, PluginResolution, PluginViewResponse, RuntimeInfo, SavedPath} from '../types';
 import {enqueueDownload, enqueueUpload, filenameValid, joinRemote, onUploaded, useDownloading} from '../transfers';
-import {Button, EmptyState, ErrorNotice, Icon, Modal, formatBytes as bytes, relativeDate} from '../ui';
+import {Badge, Button, EmptyState, ErrorNotice, Icon, Modal, formatBytes as bytes, relativeDate} from '../ui';
 import {clearConnectionIdentities, connectionIdentities, FolderCache} from './folderCache';
 import './files.css';
+
+const PluginBlockRenderer = lazy(() => import('../components/PluginBlockRenderer'));
 
 type Props = {hosts: Host[]; credentials?: Credential[]; runtime: RuntimeInfo; initialHostId?: string; initialPath?: string};
 const noCredentials: Credential[] = [];
@@ -21,6 +23,11 @@ type FileTab = {
 };
 type UploadDestination = Readonly<{hostId: string; alias: string; directory: string}>;
 type PathEditor = {hostId: string; alias: string; saved?: SavedPath; label: string; path: string; notes: string; error?: unknown};
+type FilePreviewState = {
+  hostId: string; path: string; name: string; size: number;
+  pluginKey?: string; operation?: string; loading: boolean;
+  response?: PluginViewResponse; matches: FilePreviewMatch[]; error?: unknown;
+};
 
 let nextTab = 0;
 function newTab(hostId: string, path?: string): FileTab {
@@ -94,6 +101,9 @@ export default function FilesPage({hosts, credentials = noCredentials, runtime, 
   const [pathBusy, setPathBusy] = useState(false);
   const [transferError, setTransferError] = useState<unknown>();
   const [message, setMessage] = useState('');
+  const [preview, setPreview] = useState<FilePreviewState | null>(null);
+  const previewController = useRef<AbortController | null>(null);
+  const previewSequence = useRef(0);
   const fileInput = useRef<HTMLInputElement>(null);
   const uploadDestination = useRef<UploadDestination | null>(null);
   const downloading = useDownloading();
@@ -118,11 +128,54 @@ export default function FilesPage({hosts, credentials = noCredentials, runtime, 
   const selected = listing?.entries.find(entry => entry.path === activeTab?.selected);
   const updateTab = (id: string, change: Partial<FileTab>) => setTabs(previous => previous.map(tab => tab.id === id ? {...tab, ...change} : tab));
 
-  useEffect(() => {mounted.current = true; return () => {mounted.current = false;};}, []);
+  useEffect(() => {mounted.current = true; return () => {mounted.current = false; previewController.current?.abort();};}, []);
+  const closePreview = () => {
+    previewSequence.current++;
+    previewController.current?.abort();
+    previewController.current = null;
+    setPreview(null);
+  };
   useEffect(() => {
     const changed = folderCache.reconcile(identities);
     if (changed.size) setTabs(previous => previous.map(tab => changed.has(tab.hostId) ? {...tab, listing: undefined, selected: undefined, error: undefined, loading: true, enriching: false} : tab));
   }, [identities]);
+  useEffect(() => {closePreview();}, [activeId, activeTab?.hostId, identity, activeTab?.path]);
+
+  function openPreview(entry: DirectoryEntry, options: {pluginKey?: string; operation?: string; keepMatches?: FilePreviewMatch[]} = {}) {
+    if (!host || entry.type !== 'file') return;
+    const hostId = host.id;
+    previewController.current?.abort();
+    const controller = new AbortController();
+    previewController.current = controller;
+    const seq = ++previewSequence.current;
+    const existingMatches = options.keepMatches || (preview?.path === entry.path ? preview.matches : []);
+    setPreview({
+      hostId, path: entry.path, name: entry.name, size: entry.size,
+      pluginKey: options.pluginKey, operation: options.operation,
+      loading: true, matches: existingMatches,
+    });
+    const body: Record<string, unknown> = {path: entry.path};
+    if (options.pluginKey) body.plugin_key = options.pluginKey;
+    if (options.operation) body.operation = options.operation;
+    api<PluginViewResponse>(`${hostApi(hostId)}/files/preview`, {...json('POST', body), signal: controller.signal})
+      .then(response => {
+        if (!mounted.current || controller.signal.aborted || seq !== previewSequence.current) return;
+        setPreview(previous => previous && previous.path === entry.path ? {...previous, loading: false, response, pluginKey: response.plugin_key, operation: response.operation, error: undefined} : previous);
+      })
+      .catch(error => {
+        if (!mounted.current || seq !== previewSequence.current) return;
+        if (isAbort(error)) return;
+        setPreview(previous => previous && previous.path === entry.path ? {...previous, loading: false, error} : previous);
+      });
+    if (!existingMatches.length) {
+      api<PluginResolution>('/plugins/resolve', {...json('POST', {filename: entry.name, size_bytes: entry.size}), signal: controller.signal})
+        .then(resolution => {
+          if (!mounted.current || controller.signal.aborted || seq !== previewSequence.current) return;
+          setPreview(previous => previous && previous.path === entry.path ? {...previous, matches: resolution.file_matches || []} : previous);
+        })
+        .catch(() => { /* optional plugin switcher metadata */ });
+    }
+  }
   // Transfers outlive this page. When an upload lands in a folder a tab shows,
   // that tab revalidates; other tabs revalidate whenever they are opened.
   useEffect(() => onUploaded((hostId, directory) => setTabs(previous => previous.map(tab => tab.hostId === hostId && (tab.listing?.path || tab.path) === directory ? {...tab, refresh: tab.refresh + 1} : tab))), []);
@@ -416,7 +469,7 @@ export default function FilesPage({hosts, credentials = noCredentials, runtime, 
                 return <tr key={entry.path} className={isSelected ? 'selected' : ''} onClick={() => updateTab(activeTab.id, {selected: entry.path})}>
                   <td><button className="files-name" onClick={() => entry.type === 'directory' ? navigate(entry.path) : updateTab(activeTab.id, {selected: entry.path})}><span className={`files-entry-icon ${entry.type}`}><Icon name={entry.type === 'directory' ? 'folder' : entry.type === 'symlink' ? 'link' : 'file'} size={16}/></span><strong>{entry.name}</strong>{entry.type === 'symlink' && <span className="files-link-target">→ {entry.link_target || 'target unavailable'}</span>}</button>{restriction && entry.type === 'file' && <span className="files-limit-badge">{restriction}</span>}</td>
                   <td className="files-size-column">{entry.type === 'file' ? bytes(entry.size) : '—'}</td><td className="files-modified-column" title={entry.modified_at || 'Exact timestamp unavailable'}>{modified(entry)}</td><td className="files-permissions-column mono">{entry.permissions || '—'}</td><td className="files-owner-column" title={`Group: ${entry.group || (entry.gid != null ? String(entry.gid) : '—')}`}>{owner(entry)}</td>
-                  <td className="files-action-column">{entry.type !== 'directory' && <button className="files-download" aria-label={`Download ${entry.name}`} disabled={!allowed || downloading(host.id, entry.path)} title={restriction || `Download ${entry.name}`} onClick={event => {event.stopPropagation(); getFile(entry);}}><Icon name="download" size={16}/></button>}</td>
+                  <td className="files-action-column"><span className="files-row-actions">{entry.type === 'file' && <button className="files-download files-preview-btn" aria-label={`Preview ${entry.name}`} title={`Preview ${entry.name}`} onClick={event => {event.stopPropagation(); updateTab(activeTab.id, {selected: entry.path}); openPreview(entry);}}><Icon name="eye" size={16}/></button>}{entry.type !== 'directory' && <button className="files-download" aria-label={`Download ${entry.name}`} disabled={!allowed || downloading(host.id, entry.path)} title={restriction || `Download ${entry.name}`} onClick={event => {event.stopPropagation(); getFile(entry);}}><Icon name="download" size={16}/></button>}</span></td>
                 </tr>;
               })}</tbody>
             </table></div>
@@ -424,9 +477,59 @@ export default function FilesPage({hosts, credentials = noCredentials, runtime, 
             {entries.length > visibleCount && <div className="files-show-more"><Button onClick={() => setVisibleCount(value => value + 250)}>Show next {Math.min(250, entries.length - visibleCount)} entries</Button></div>}
             <div className="files-counts" role="status">Showing {Math.min(visibleCount, entries.length)} of {listing.entries.length} returned · {listing.matching_total != null ? `${listing.matching_total} matches` : 'match count unavailable'} · {listing.total} parsed entries{hiddenCount > 0 && !showHidden ? ` · ${hiddenCount} returned hidden entries hidden` : ''}</div>
             {listing.truncated && <p className="files-warning">Results are truncated. Filter this folder to search all parsed names; sorting applies to the returned entries.</p>}{listing.unparsed > 0 && <p className="files-warning">{listing.unparsed} entries could not be parsed. Directory counts may be incomplete.</p>}
-            {selected && <dl className="files-selection" aria-label="Selected file metadata"><div><dt>Path</dt><dd className="mono">{selected.path}</dd></div><div><dt>Type</dt><dd>{selected.type}</dd></div><div><dt>Group</dt><dd>{selected.group || (selected.gid != null ? String(selected.gid) : '—')}</dd></div>{selected.type === 'symlink' && <div><dt>Target</dt><dd className="mono">{selected.link_target || 'Unavailable'}</dd></div>}</dl>}
+            {selected && <dl className="files-selection" aria-label="Selected file metadata"><div><dt>Path</dt><dd className="mono">{selected.path}</dd></div><div><dt>Type</dt><dd>{selected.type}</dd></div><div><dt>Group</dt><dd>{selected.group || (selected.gid != null ? String(selected.gid) : '—')}</dd></div>{selected.type === 'symlink' && <div><dt>Target</dt><dd className="mono">{selected.link_target || 'Unavailable'}</dd></div>}{selected.type === 'file' && <div className="files-selection-actions"><Button onClick={() => openPreview(selected)}><Icon name="eye" size={14}/>Preview</Button></div>}</dl>}
           </>}
         </div>
+        {preview && <aside className="files-preview-drawer" aria-label={`File preview ${preview.name}`}>
+          <header className="files-preview-head">
+            <div className="files-preview-title">
+              <strong>{preview.name}</strong>
+              <small className="mono muted">{preview.path}</small>
+            </div>
+            <div className="actions">
+              {preview.loading && <Button variant="ghost" onClick={closePreview}>Cancel</Button>}
+              <Button variant="ghost" aria-label="Refresh preview" disabled={preview.loading} onClick={() => {const target = listing?.entries.find(e => e.path === preview.path) || {name: preview.name, path: preview.path, type: 'file' as const, size: preview.size, modified: '', permissions: '', owner: '', group: '', hidden: false}; openPreview(target, {pluginKey: preview.pluginKey, operation: preview.operation, keepMatches: preview.matches});}}><Icon name="refresh" size={14}/></Button>
+              <Button variant="ghost" aria-label="Close preview" onClick={closePreview}><Icon name="close" size={14}/></Button>
+            </div>
+          </header>
+          <div className="files-preview-controls">
+            {preview.matches.length > 0 && <label className="files-preview-select">
+              <span>Previewer</span>
+              <select aria-label="Preview plugin" disabled={preview.loading} value={preview.pluginKey || preview.matches[0]?.plugin_key || ''} onChange={event => {
+                const nextKey = event.target.value;
+                const target = listing?.entries.find(e => e.path === preview.path) || {name: preview.name, path: preview.path, type: 'file' as const, size: preview.size, modified: '', permissions: '', owner: '', group: '', hidden: false};
+                openPreview(target, {pluginKey: nextKey, keepMatches: preview.matches});
+              }}>
+                {preview.matches.map(m => <option key={m.plugin_key} value={m.plugin_key}>{m.name} ({m.status})</option>)}
+              </select>
+            </label>}
+            {(() => {
+              const activeMatch = preview.matches.find(m => m.plugin_key === (preview.pluginKey || preview.response?.plugin_key));
+              const ops = activeMatch?.operations || [];
+              if (ops.length < 2) return null;
+              return <div className="segmented" role="group" aria-label="Preview mode">
+                {ops.map(op => <button type="button" key={op.id} aria-pressed={(preview.operation || preview.response?.operation || ops[0]?.id) === op.id} disabled={preview.loading} onClick={() => {
+                  const target = listing?.entries.find(e => e.path === preview.path) || {name: preview.name, path: preview.path, type: 'file' as const, size: preview.size, modified: '', permissions: '', owner: '', group: '', hidden: false};
+                  openPreview(target, {pluginKey: activeMatch?.plugin_key, operation: op.id, keepMatches: preview.matches});
+                }}>{op.title}</button>)}
+              </div>;
+            })()}
+          </div>
+          <div className="files-preview-body">
+            <ErrorNotice error={preview.error}/>
+            {preview.loading && <div className="files-loading" role="status">Loading preview…</div>}
+            {!preview.loading && preview.response && <>
+              <div className="files-preview-meta">
+                <Badge>{preview.response.plugin_name}</Badge>
+                {preview.response.summary && <span className="muted">{preview.response.summary}</span>}
+                <span className="muted">{preview.response.latency_ms} ms</span>
+              </div>
+              <Suspense fallback={<p className="muted">Rendering preview…</p>}>
+                <PluginBlockRenderer blocks={preview.response.blocks}/>
+              </Suspense>
+            </>}
+          </div>
+        </aside>}
       </div>
     </> : <EmptyState title="This host is unavailable"><Button onClick={() => setSwitcher('switch')}>Choose a host</Button></EmptyState>}
     {switcher && <Modal title={switcher === 'new' ? 'Open a file tab' : 'Switch file host'} onClose={() => setSwitcher(null)}><label className="field"><span>Find a host</span><input data-initial-focus="" value={hostSearch} onChange={event => setHostSearch(event.target.value)} placeholder="Alias, address or tag"/></label><div className="files-host-options">{hosts.filter(value => `${value.alias} ${value.hostname} ${value.tags.join(' ')}`.toLocaleLowerCase().includes(hostSearch.toLocaleLowerCase())).map(value => <button key={value.id} onClick={() => chooseHost(value.id)}><Icon name="hosts"/><span><strong>{value.alias}</strong><small>{value.username}@{value.hostname}{value.proxy_jumps.length ? ` via ${value.proxy_jumps.join(' → ')}` : ''}</small></span>{value.id === host?.id && <span className="badge">Current</span>}</button>)}</div></Modal>}

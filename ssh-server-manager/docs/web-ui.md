@@ -5,8 +5,8 @@ hoploom web
 ```
 
 The bundled React + TypeScript interface opens in your browser and is served
-from loopback only. Its six views are Hosts, host details, Files, Tags, Skill
-Library and Credentials. It replaces the former frontend and uses the same
+from loopback only. Its views are Hosts, host details, Files, Tags, Skill
+Library, Plugins, Ports, Audit and Credentials. It replaces the former frontend and uses the same
 local database, managed OpenSSH configuration and OS credential vault as the
 CLI. No cloud service, CDN scripts, external fonts or Node.js runtime is needed
 by an installed package.
@@ -67,7 +67,13 @@ metadata and never starts DNS, SSH, SFTP or vault access. It displays:
 - Literal address scope, locally resolved IP snapshot, manual location,
   credential reference, jump usage and last successful check.
 - Host-key state/fingerprint and sanitized system facts with observation time.
-- Notes, saved directories and assigned Agent Skills.
+- Notes, saved directories, attached **Services** plugins, and assigned Agent Skills.
+
+Opening host details never invokes a bound service plugin. Click **Manage** in
+the **Services** card to attach or detach host service plugins (such as GPU,
+Docker, systemd, Slurm, or Web UI tunnel hints), and click an explicit
+operation button to run a check and view its typed output inline (with
+cancellation support).
 
 ![Host details with cached connection and system metadata](https://xiayh0107.github.io/hoploom/assets/ui-host-details.png)
 
@@ -155,9 +161,15 @@ numeric UID/GID, UTC modification time and symlink target. Missing enrichment
 falls back to numeric ownership or an unavailable marker; the UI does not infer
 a precise timestamp from the legacy SFTP date string.
 
-Browsing returns metadata only. Downloading a selected file and **Upload here**
-are explicit CSRF-protected actions, with the transfer bound to its original
-host and directory. The runtime advertises the 100 MiB web limit. Downloads
+Browsing returns metadata only. Previewing a file (**Preview** on a regular
+file row), downloading a selected file, and **Upload here** are explicit
+CSRF-protected actions, with the request bound to its original host and
+directory. Clicking **Preview** opens the right-hand preview drawer and invokes
+`POST /api/v1/hosts/{id}/files/preview` using the matching `file.previewer`
+plugin (`official.preview-text`, `official.preview-media`, or installed heavy
+previewers) with offset paging, cancellation, and no implicit reads on folder
+load or row selection. Image previews render safely under CSP
+`img-src 'self' data: blob:` without allowing external image URLs. The runtime advertises the 100 MiB web limit. Downloads
 check source size before transfer and staged size afterward; nonregular entries
 and symlinks with unverifiable target size are refused. Use `hoploom get` /
 `hoploom put` for larger transfers.
@@ -241,6 +253,23 @@ its registration; the local file and directory are preserved.
 One host can use several Skills and one Skill can cover several hosts. Bindings
 make a Skill eligible for the selected hosts; normal trigger rules decide
 whether an agent uses it. Discovery and registration install or execute nothing.
+
+## Plugins
+
+The **Plugins** navigation view (`#/plugins`) manages built-in, official
+catalog, local, and draft plugins using the same two-column layout as Skills:
+
+- **Installed list**: Filter by All, File previewers, Host services, or Drafts,
+  and inspect tier (`declarative` vs `python_script`), origin, lifecycle,
+  SHA-256 approval status, environment readiness, and bound hosts.
+- **Detail actions**: Verify manifests, explicitly **Approve** Tier B content
+  hashes, **Promote** drafts to active, enable/disable, install optional
+  isolated Python dependencies (`deps-plan` / `deps-install`), attach/detach
+  hosts, or remove non-builtin plugins.
+- **Official catalog & discovery**: Install official Tier B heavy previewers
+  (`official.preview-archive`, `official.preview-data`,
+  `official.preview-document`) or scan `SSM_PLUGINS_DIR` locally without
+  running any remote command. See [Plugins & Preview](plugins.md).
 
 ## Credentials
 

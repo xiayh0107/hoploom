@@ -145,7 +145,7 @@ def record(event: str, *, actor: str = "cli", **fields: Any) -> dict[str, Any] |
     for key, value in fields.items():
         if value is None:
             continue
-        if key.lower() in {"value", "secret", "password", "passphrase", "token"}:
+        if key.lower() in {"value", "secret", "password", "passphrase", "token", "content", "stdout", "stderr", "body"}:
             entry[key] = _REDACTED
             continue
         if key == "command":

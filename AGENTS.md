@@ -26,7 +26,8 @@ See `ssh-server-manager/docs/migration.md`; do not globally replace them.
 ## Build and test
 
 Work from `ssh-server-manager/`. A project venv already exists at `.venv/`
-(create it with `./scripts/bootstrap` if missing).
+(create it with `./scripts/bootstrap --dev` if missing; ordinary installs use
+runtime dependencies only).
 
 ```bash
 .venv/bin/python -m pytest tests/        # isolated Python regression suite

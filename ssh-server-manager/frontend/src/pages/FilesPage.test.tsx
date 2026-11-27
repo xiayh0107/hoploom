@@ -19,7 +19,7 @@ const runtime: RuntimeInfo = {api_version: '1', version: '0.9.0', ui: 'modern', 
   auth: {master_password_enrolled: false, passkeys: 0, webauthn_available: false},
   capabilities: {bulk_checks: true, credentials: true, file_conflicts: true, files: true, host_routes: true, hosts: true,
     skills: true, credential_detach_delete: true, credential_probe: true, credential_test_history: true, local_key_browser: true,
-    private_key_validation: true, ssh_agent_identities: true, native_dialogs: false, native_window: false,
+    private_key_validation: true, ssh_agent_identities: true, plugins: true, file_preview: true, native_dialogs: false, native_window: false,
     max_bulk_hosts: 64, max_check_concurrency: 4, max_web_transfer_bytes: 100 * 1024 * 1024},
 };
 function entry(name: string, changes: Partial<DirectoryEntry> = {}): DirectoryEntry {
@@ -607,5 +607,35 @@ describe('Files page', () => {
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     });
     expect(apiMock).toHaveBeenCalledWith('/hosts/a%2F%23/paths/saved%2F%23', {method: 'DELETE'});
+  });
+
+  it('does not fetch file previews on selection and cancels an in-flight preview when navigating away', async () => {
+    const pendingPreview = deferred<unknown>();
+    apiMock.mockImplementation(async (path, options) => {
+      if (path.endsWith('/files/metadata')) return {path: '/srv/app', entries: {}};
+      if (path.endsWith('/files/preview') && options?.method === 'POST') return pendingPreview.promise;
+      if (path === '/plugins/resolve') return {ok: true, hosts: [], file_matches: [], conflicts: []};
+      if (path.includes('/files')) return listing({entries: [entry('notes.md'), entry('sub', {type: 'directory'})]});
+      if (path.endsWith('/paths')) return [];
+      throw new Error(`Unexpected request: ${options?.method || 'GET'} ${path}`);
+    });
+
+    render(<FilesPage hosts={hosts} runtime={runtime}/>);
+    await screen.findByRole('table', {name: 'Remote files'});
+    // Selecting a row never triggers a preview request.
+    fireEvent.click(screen.getByRole('button', {name: 'notes.md'}));
+    expect(apiMock.mock.calls.some(([path]) => path.endsWith('/files/preview'))).toBe(false);
+
+    // Explicitly clicking Preview sends POST /files/preview with an AbortSignal.
+    fireEvent.click(screen.getByRole('button', {name: 'Preview notes.md'}));
+    const previewCall = apiMock.mock.calls.find(([path]) => path.endsWith('/files/preview'));
+    expect(previewCall).toBeTruthy();
+    const signal = previewCall![1]!.signal!;
+    expect(signal.aborted).toBe(false);
+
+    // Navigating into a subdirectory cancels the pending preview and closes the drawer.
+    fireEvent.click(screen.getByRole('button', {name: 'sub'}));
+    expect(signal.aborted).toBe(true);
+    expect(screen.queryByRole('complementary', {name: 'File preview notes.md'})).not.toBeInTheDocument();
   });
 });

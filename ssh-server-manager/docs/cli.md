@@ -13,6 +13,8 @@ Errors exit with code `2` and, under `--json`, print
 ```
 hoploom --version
 hoploom doctor [--json]
+hoploom deps plan [--feature core|mount|mosh|geoip ...] [--json]
+hoploom deps install [--feature core|mount|mosh|geoip ...] [--timeout SECONDS] [--json]
 ```
 
 `doctor` checks: hoploom version, platform (and whether connection reuse
@@ -22,7 +24,17 @@ needed by the UI, and the two pieces of local state the newer pages read —
 `tunnels` (runtime directory writable, and whether a process command line can
 actually be read here, which is what separates a live forward from an orphan)
 and `audit` (log path, writability, how many segments exist and how large they
-are, and the rotation threshold). Exit code is `0` only if every check passes.
+are, and the rotation threshold). Top-level `ok` is `true` and exit code is `0`
+when every required check passes; a required failure exits `1`.
+
+The `mount` (sshfs/FUSE), `mosh`, and `geoip` checks describe optional
+capabilities. Their rows carry `required: false` and retain `ok: false` when
+unavailable, with a `check`/`message` entry in the top-level `warnings` list.
+These warnings do not change the overall result or exit code, so a new machine
+can complete installation without these optional dependencies. Other checks
+are required by default. Failed dependency rows include a `dependency_plan`
+argv list for the corresponding `deps plan` command. Install or configure
+optional capabilities as needed.
 
 For agent-driven installation, that exit code means the **local installation**
 is healthy; it is not the end of first-run onboarding and does not prove any
@@ -30,6 +42,24 @@ remote host login works. After a successful `doctor`, an installing agent
 should read `hoploom server list --json`, summarize the real inventory, and
 give the user a few natural-language examples using those aliases. Do not add
 remote tests only for onboarding or turn the handoff into a CLI tutorial.
+
+`deps` manages local dependencies by feature; omitting `--feature` selects
+only `core`. `plan` performs read-only probes and reports platform-specific
+steps with `ready`, `installable`, `needs_attention`, or `unsupported` status.
+It exits `0` when the plan was generated, even if something is missing.
+`install` runs built-in noninteractive recipes, skips ready features, stops a
+feature at a manual or failed step, and probes again. It exits `0` only when
+all selected features are ready; otherwise `1`. Invalid input exits `2`.
+Installer output is suppressed and failures return bounded `error_code` values
+instead of raw package-manager output. Dependency readiness is separate from
+`doctor`'s vault/storage checks and from remote reachability.
+
+When CLI imports are unavailable, use the standard-library entry point from the
+Skill's `scripts/` directory: `python -m ssh_server_manager.dependencies
+plan --json`. Source checkouts use `scripts/bootstrap`, which prefers an
+existing uv, verifies the isolated environment and installs runtime
+dependencies; `--dev` adds test dependencies and `--rebuild` preserves a
+broken environment before replacing it.
 
 ## Web UI
 
@@ -412,6 +442,71 @@ quoting as a single file, and creates any missing destination directory.
 - Progress and errors come from sftp itself; `--json` reports files,
   directories, bytes, and latency instead.
 
+## File preview
+
+```
+hoploom preview ALIAS:REMOTE [--plugin KEY] [--operation OP] [--max-bytes BYTES] [--json]
+```
+
+Preview a remote file through a matching `file.previewer` plugin without
+downloading the whole file. Built-in previewers handle bounded UTF-8 text/code
+(`official.preview-text`) and images (`official.preview-media`); install
+`official.preview-archive`, `official.preview-data`, or
+`official.preview-document` for archives, Parquet/CSV/NumPy/HDF5, PDF, DOCX,
+and XLSX files.
+
+- When the host's shell shares SFTP's filesystem namespace, `file_slice` reads
+  exact byte ranges remotely without transferring the full file. On SFTP-only
+  or jailed hosts, small files use bounded read-only staging and oversized
+  files fail explicitly with `range_unsupported_on_sftp_only_host`.
+- Binary previewers stage up to the plugin's declared `max_bytes` limit inside
+  an ephemeral private runtime directory and remove it immediately afterward.
+
+## Plugins
+
+```
+hoploom plugin list [--server ALIAS] [--origin builtin|official|workspace|draft] [--no-drafts] [--json]
+hoploom plugin show KEY [--json]
+hoploom plugin discover [--no-register] [--json]
+hoploom plugin catalog [--json]
+hoploom plugin install KEY [--json]
+hoploom plugin resolve [--server ALIAS ...] [--file NAME] [--size BYTES] [--mime TYPE] [--capability CAP] [--json]
+hoploom plugin draft KEY [--name NAME] [--description TEXT] [--tier declarative|python_script]
+    [--capability CAP] [--operation ID] [--title TITLE] [--argv ARG ...] [--parser PARSER]
+    [--delimiter DELIM] [--column COL ...] [--ext EXT ...] [--manifest-file PATH] [--script-file PATH]
+    [--dep PKG ...] [--ttl-days N] [--json]
+hoploom plugin verify KEY [--json]
+hoploom plugin approve KEY [--sha256 HASH] [--yes] [--json]
+hoploom plugin promote KEY [--json]
+hoploom plugin attach KEY SERVER [SERVER ...] [--config JSON] [--json]
+hoploom plugin detach KEY SERVER [SERVER ...] [--json]
+hoploom plugin enable KEY [--json]
+hoploom plugin disable KEY [--json]
+hoploom plugin remove KEY [--delete-files] [--yes] [--json]
+hoploom plugin run ALIAS KEY [--operation ID] [--param KEY=VALUE ...] [--allow-mutating] [--json]
+hoploom plugin deps-plan KEY [--json]
+hoploom plugin deps-install KEY [--timeout SECONDS] [--json]
+hoploom plugin prune-drafts [--all] [--json]
+hoploom plugin export [--output PATH] [--json]
+hoploom plugin import [FILE|-] [--apply] [--overwrite] [--json]
+```
+
+See [Plugins & Preview](plugins.md) for the full manifest format, built-in
+plugin catalog, Tier A/B trust boundary, draft lifecycle, and isolated Python
+environments.
+
+- `list`, `show`, `discover`, `catalog`, and `resolve` are strictly local and
+  never contact remote hosts or the vault.
+- Tier B (`python_script`) plugins execute as isolated `<python> -I` child
+  processes only after an explicit human `hoploom plugin approve KEY` pins the
+  current directory SHA-256. Any post-approval file edit blocks execution until
+  re-approved.
+- Drafts default to a 7-day TTL; run `hoploom plugin prune-drafts` to remove
+  expired drafts (`--all` removes all drafts).
+- `plugin export` / `plugin import` use the separate `hoploom.plugins.export`
+  v1 bundle so `hoploom export` (`ssh-server-manager.export` v1) remains
+  unchanged. Imported Tier B plugins always require explicit re-approval.
+
 ## Mounting
 
 ```
@@ -697,9 +792,12 @@ line, so nothing but protocol messages may go to stdout.
 | `host_route` | — | ProxyJump hops for one host |
 | `saved_paths` | — | the directories the user saved |
 | `host_skills` | — | bound Skills metadata, never a body |
+| `resolve_plugins` | — | local plugin resolution for a host or filename |
 | `list_tunnels` | — | profiles and whether they are running |
 | `runtime_capabilities` | — | mount/mosh support and this server's policy |
 | `test_host` | `--allow-remote` | contacts the host |
+| `preview_file` | `--allow-remote` | bounded remote file preview via ready `file.previewer` plugin |
+| `invoke_plugin` | `--allow-remote` (plus `--allow-exec` + `--allow-command` for `ssh_exec`) | read-only plugin invocation; mutating operations are always refused |
 | `run_command` | `--allow-exec` + `--allow-command` | argv array, no shell |
 
 - Read-only by default: the read tools never open a connection or the vault.

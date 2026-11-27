@@ -1,0 +1,102 @@
+api_version: hoploom.plugin/v1
+key: official.service-docker
+name: Docker Containers
+version: 1.0.0
+description: Inspect Docker containers, local images, and live resource snapshots without mutating state.
+tier: declarative
+priority: 50
+capabilities:
+  - kind: host.service
+    match:
+      host_tags:
+        - docker
+        - containers
+      os_families:
+        - linux
+        - macos
+    operations:
+      - id: containers
+        title: Containers
+        description: List all Docker containers with status and exposed ports.
+        read_only: true
+        data_source:
+          kind: ssh_exec
+          argv:
+            - docker
+            - ps
+            - -a
+            - --format
+            - "{{.ID}}|{{.Names}}|{{.Image}}|{{.Status}}|{{.Ports}}"
+          timeout_seconds: 12
+          max_output_bytes: 262144
+        transform:
+          parser: delimited_text
+          delimiter: "|"
+          columns:
+            - ID
+            - Name
+            - Image
+            - Status
+            - Ports
+          empty_notice: No Docker containers found on this host.
+          metrics:
+            - label: Containers
+              aggregation: count
+          view:
+            kind: table
+            title: Docker Containers
+      - id: images
+        title: Images
+        description: List local Docker images and sizes.
+        read_only: true
+        data_source:
+          kind: ssh_exec
+          argv:
+            - docker
+            - images
+            - --format
+            - "{{.Repository}}|{{.Tag}}|{{.Size}}|{{.CreatedSince}}"
+          timeout_seconds: 12
+          max_output_bytes: 262144
+        transform:
+          parser: delimited_text
+          delimiter: "|"
+          columns:
+            - Repository
+            - Tag
+            - Size
+            - Created
+          empty_notice: No Docker images found on this host.
+          metrics:
+            - label: Images
+              aggregation: count
+          view:
+            kind: table
+            title: Docker Images
+      - id: stats
+        title: Resource stats
+        description: Capture one-shot container CPU, memory, and network usage.
+        read_only: true
+        data_source:
+          kind: ssh_exec
+          argv:
+            - docker
+            - stats
+            - --no-stream
+            - --format
+            - "{{.Name}}|{{.CPUPerc}}|{{.MemUsage}}|{{.MemPerc}}|{{.NetIO}}"
+          timeout_seconds: 15
+          max_output_bytes: 262144
+        transform:
+          parser: delimited_text
+          delimiter: "|"
+          columns:
+            - Name
+            - CPU
+            - Memory Usage
+            - Memory %
+            - Net I/O
+          empty_notice: No running Docker containers to measure.
+          view:
+            kind: table
+            title: Container Resource Snapshot

@@ -113,7 +113,7 @@ test('fresh managed install downloads its own Python and survives an offline sec
     await ctx.plugin(ToolRuntime)
     await ctx.plugin(plugin, { ...launch, dataDir: join(root, 'data'), runtimeDir: join(root, 'runtime') })
     for (let i = 0; i < 150 && !ctx.tools.get('mcp__hoploom__list_hosts'); i++) await delay(100)
-    assert.equal(ctx.tools.schemas().filter(tool => tool.name.startsWith('mcp__hoploom__')).length, 6)
+    assert.equal(ctx.tools.schemas().filter(tool => tool.name.startsWith('mcp__hoploom__')).length, 7)
     const response = await ctx.tools.execute({ name: 'mcp__hoploom__list_hosts', callId: 'bundled-install', arguments: {}, signal })
     assert.equal(response.isError, false)
     assert.deepEqual(JSON.parse(response.content.find(block => block.type === 'text').text).hosts, [])

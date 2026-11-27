@@ -1,0 +1,81 @@
+api_version: hoploom.plugin/v1
+key: official.service-slurm
+name: Slurm Cluster
+version: 1.0.0
+description: Inspect Slurm job queue and partition node availability on HPC clusters.
+tier: declarative
+priority: 50
+capabilities:
+  - kind: host.service
+    match:
+      host_tags:
+        - slurm
+        - hpc
+        - cluster
+      os_families:
+        - linux
+    operations:
+      - id: queue
+        title: Job queue
+        description: Show active and pending jobs from squeue.
+        read_only: true
+        data_source:
+          kind: ssh_exec
+          argv:
+            - squeue
+            - --format=%i|%P|%j|%u|%T|%M|%D|%R
+            - --noheader
+          timeout_seconds: 10
+          max_output_bytes: 262144
+        transform:
+          parser: delimited_text
+          delimiter: "|"
+          columns:
+            - JobID
+            - Partition
+            - Name
+            - User
+            - State
+            - Time
+            - Nodes
+            - Reason
+          empty_notice: Slurm queue is currently empty.
+          metrics:
+            - label: Jobs
+              aggregation: count
+            - label: Running
+              aggregation: count_match
+              column: State
+              match_value: RUNNING
+          view:
+            kind: table
+            title: Slurm Job Queue
+      - id: nodes
+        title: Partitions & nodes
+        description: Show Slurm partition availability and node states from sinfo.
+        read_only: true
+        data_source:
+          kind: ssh_exec
+          argv:
+            - sinfo
+            - --format=%P|%a|%l|%D|%t|%N
+            - --noheader
+          timeout_seconds: 10
+          max_output_bytes: 262144
+        transform:
+          parser: delimited_text
+          delimiter: "|"
+          columns:
+            - Partition
+            - Avail
+            - TimeLimit
+            - Nodes
+            - State
+            - Nodelist
+          empty_notice: No Slurm partitions reported.
+          metrics:
+            - label: Partition Rows
+              aggregation: count
+          view:
+            kind: table
+            title: Slurm Partitions & Nodes

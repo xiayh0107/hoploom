@@ -1,0 +1,40 @@
+api_version: hoploom.plugin/v1
+key: official.preview-media
+name: Image & Media Preview
+version: 1.0.0
+description: Preview PNG, JPEG, GIF, WebP, BMP, and ICO images via bounded read-only staging.
+tier: declarative
+priority: 80
+capabilities:
+  - kind: file.previewer
+    match:
+      extensions:
+        - .png
+        - .jpg
+        - .jpeg
+        - .gif
+        - .webp
+        - .bmp
+        - .ico
+      mime_types:
+        - image/png
+        - image/jpeg
+        - image/gif
+        - image/webp
+        - image/bmp
+        - image/x-icon
+      max_bytes: 5242880
+    operations:
+      - id: preview
+        title: Preview image
+        description: Stage an image file read-only and render metadata with an inline media preview.
+        read_only: true
+        data_source:
+          kind: file_stage
+          max_bytes: 5242880
+          timeout_seconds: 30
+        transform:
+          parser: media_bytes
+          view:
+            kind: media
+            title: Image preview

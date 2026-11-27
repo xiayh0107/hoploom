@@ -1,0 +1,29 @@
+api_version: hoploom.plugin/v1
+key: official.service-webui-tunnel
+name: Web UI Tunnels
+version: 1.0.0
+description: Surface saved loopback port forwards and local browser entry points for Jupyter, TensorBoard, or internal dashboards without connecting to the host.
+tier: declarative
+priority: 50
+capabilities:
+  - kind: host.service
+    match:
+      host_tags:
+        - webui
+        - jupyter
+        - tensorboard
+        - grafana
+    operations:
+      - id: status
+        title: Tunnel endpoints
+        description: Inspect locally saved and active port forwards for this host.
+        read_only: true
+        data_source:
+          kind: local_metadata
+          timeout_seconds: 5
+        transform:
+          parser: tunnel_hint
+          empty_notice: No saved port forwards for this host yet. Save one with 'hoploom tunnel add' to expose a remote Web UI over loopback.
+          view:
+            kind: tunnel_hint
+            title: Saved Web UI Tunnels

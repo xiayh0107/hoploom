@@ -418,3 +418,81 @@ def test_http_refuses_to_bind_anything_but_loopback(database):
 def test_http_requires_a_token_to_exist(database):
     with pytest.raises(ValidationError, match="bearer token"):
         mcp_server.make_http_server(database, token="")
+
+
+def test_mcp_resolve_plugins_is_local_and_preview_invoke_enforce_policy(database):
+    # Read-only default exposes resolve_plugins, never preview_file or invoke_plugin.
+    ro = mcp_server.McpServer(database)
+    ro_names = {tool["name"] for tool in ro.tools()}
+    assert "resolve_plugins" in ro_names
+    assert "preview_file" not in ro_names
+    assert "invoke_plugin" not in ro_names
+
+    resolved = tool_result(
+        call(ro, "tools/call", {"name": "resolve_plugins", "arguments": {"hosts": ["web1"], "filename": "app.log"}})
+    )
+    assert resolved["ok"] is True
+    assert resolved["file_matches"][0]["plugin_key"] == "official.preview-text"
+    assert "unknown or disabled tool" in call(
+        ro, "tools/call", {"name": "preview_file", "arguments": {"host": "web1", "path": "/srv/app.log"}}
+    )["error"]["message"]
+
+    # With --allow-remote only: preview_file and local_metadata invoke_plugin work,
+    # while ssh_exec plugins MUST still be blocked by Policy.allow_exec + allowlist!
+    remote_only = mcp_server.McpServer(database, policy=mcp_server.Policy(allow_remote=True))
+    denied_exec_plugin = call(
+        remote_only,
+        "tools/call",
+        {"name": "invoke_plugin", "arguments": {"host": "web1", "plugin": "official.service-gpu", "operation": "status"}},
+    )
+    assert "not permitted by MCP policy" in denied_exec_plugin["error"]["message"]
+
+    local_meta = tool_result(
+        call(
+            remote_only,
+            "tools/call",
+            {"name": "invoke_plugin", "arguments": {"host": "web1", "plugin": "official.service-webui-tunnel"}},
+        )
+    )
+    assert local_meta["ok"] is True
+
+    # With --allow-remote + --allow-exec + matching --allow-command: read-only ssh_exec plugin succeeds.
+    allowed = mcp_server.McpServer(
+        database,
+        policy=mcp_server.Policy(allow_remote=True, allow_exec=True, allow_commands=["nvidia-smi*"]),
+    )
+
+    class _FakeRunner:
+        def execute(self, identifier, command, **kwargs):
+            return {"ok": True, "returncode": 0, "stdout": "0, RTX 4090, 12 %, 2 GiB, 24 GiB, 42, 65 W\n", "stderr": ""}
+
+        def read_file_slice(self, identifier, remote_path, **kwargs):
+            return {
+                "data": b"hello mcp\n",
+                "offset": 0,
+                "truncated": False,
+                "metadata": {"path": remote_path, "type": "file", "size": 10},
+                "channel": "remote_slice",
+                "notice": None,
+            }
+
+    allowed.services.plugins.runner = lambda: _FakeRunner()
+    gpu = tool_result(
+        call(
+            allowed,
+            "tools/call",
+            {"name": "invoke_plugin", "arguments": {"host": "web1", "plugin": "official.service-gpu", "operation": "status"}},
+        )
+    )
+    assert gpu["ok"] is True
+    assert gpu["blocks"][1]["rows"][0][1] == "RTX 4090"
+
+    preview = tool_result(
+        call(
+            allowed,
+            "tools/call",
+            {"name": "preview_file", "arguments": {"host": "web1", "path": "/srv/app.log"}},
+        )
+    )
+    assert preview["ok"] is True
+    assert any(b["kind"] == "code" and "hello mcp" in b["text"] for b in preview["blocks"])

@@ -1,0 +1,30 @@
+api_version: hoploom.plugin/v1
+key: official.preview-document
+name: Document & Spreadsheet Preview
+version: 1.0.0
+description: Preview PDF pages and Excel (.xlsx) worksheets inside an isolated Python environment.
+tier: python_script
+priority: 90
+entrypoint: main.py
+python_dependencies:
+  - pypdf>=5.0
+  - openpyxl>=3.1
+import_checks:
+  - pypdf
+  - openpyxl
+capabilities:
+  - kind: file.previewer
+    match:
+      extensions:
+        - .pdf
+        - .xlsx
+      max_bytes: 20971520
+    operations:
+      - id: preview
+        title: Preview PDF or spreadsheet
+        description: Extract text pages from PDF or sample worksheet rows from XLSX.
+        read_only: true
+        data_source:
+          kind: file_stage
+          max_bytes: 20971520
+          timeout_seconds: 30

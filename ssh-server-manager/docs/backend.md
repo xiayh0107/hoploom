@@ -17,13 +17,16 @@ LocalRuntime --> loopback FastAPI --> bundled React browser UI
 ```
 
 `application.py` owns host CRUD and config rendering, credential operations,
-file operations, saved paths, diagnostics, contexts, Skills and imports.
+file operations, saved paths, diagnostics, contexts, Skills, modular plugins
+(`PluginService`), and imports.
 Construction and inventory/workspace reads do not acquire the vault or start
 SSH. Skill readiness reads local frontmatter; it never executes a skill body.
+Plugin discovery/resolution stays strictly local and never runs plugin code.
 HTTP keeps cookie/CSRF/reveal authorization and transfer staging. CLI owns
 arguments, local prompts, terminal checks and output. CLI never calls HTTP.
 
-Core validation and schema version 7 remain authoritative. Schema checks and
+Core validation and schema version 9 remain authoritative (schema 8 -> 9 adds
+`plugins` and `server_plugins`). Schema checks and
 migrations, partial read/merge/write updates, and ProxyJump graph validation
 hold one SQLite write transaction. Alias renames validate the resulting graph
 before rewriting dependencies. Config rendering serializes its snapshot and
@@ -104,12 +107,12 @@ describe implemented operations; native-window/dialog capabilities are false.
 |---|---|
 | Runtime | `GET /api/v1/runtime` |
 | Hosts | `GET, POST /api/v1/hosts`; `GET, PATCH, DELETE /api/v1/hosts/{identifier}` |
-| Workspace | `GET /api/v1/hosts/{identifier}/workspace` returns host, credential metadata, saved paths and Skills |
+| Workspace | `GET /api/v1/hosts/{identifier}/workspace` returns host, credential metadata, saved paths, Skills and bound service plugins |
 | Route | `GET /api/v1/hosts/{identifier}/route` returns actual managed hops, external boundaries and cached `blocked_by` |
 | Notes | `PUT /api/v1/hosts/{identifier}/notes`, with `mode: append, set, clear` |
 | Diagnostics | `POST /api/v1/hosts/{identifier}/test` or `/diagnose`; optional bounded `timeout` |
 | Batch checks | `POST /api/v1/hosts/test` with `identifiers`, optional `timeout` and `concurrency` |
-| Files | `GET /api/v1/hosts/{identifier}/files?path=...&name_filter=...`; explicit `POST /download`, `POST /upload` (optional `?transfer_id=`); `GET /api/v1/transfers/{transfer_id}` for host-side progress; `POST /files/metadata` for the optional precise-metadata probe |
+| Files | `GET /api/v1/hosts/{identifier}/files?path=...&name_filter=...`; explicit `POST /download`, `POST /upload` (optional `?transfer_id=`), `POST /files/preview` (CSRF-protected, TransferGate-bounded); `GET /api/v1/transfers/{transfer_id}` for host-side progress; `POST /files/metadata` for the optional precise-metadata probe |
 | Saved paths | `GET, POST, PUT /api/v1/hosts/{identifier}/paths`; `PATCH, DELETE /paths/{path_id}`; `POST /paths/{path_id}/used` |
 | Credentials | `GET, POST /api/v1/credentials`; `GET, PATCH, DELETE /credentials/{identifier}` |
 | Credential tests | `POST /api/v1/credentials/{identifier}/test` returns NDJSON stages/result; `GET /credentials/{identifier}/tests` |
@@ -119,6 +122,8 @@ describe implemented operations; native-window/dialog capabilities are false.
 | Contexts/tags | `GET, POST /api/v1/contexts`; `PATCH, DELETE /api/v1/contexts/{name}` |
 | Skills | `GET, POST /api/v1/skills`; `GET /skills/discover`; `POST /skills/{identifier}/refresh`; `PUT /skills/{identifier}/servers`; `DELETE /skills/{identifier}` |
 | Host Skills | `PUT /api/v1/hosts/{identifier}/skills` |
+| Plugins | `GET /api/v1/plugins`, `/plugins/catalog`, `/plugins/discover`, `/plugins/resolve`, `/plugins/{key}`, `/plugins/{key}/deps/plan`; `POST /plugins/install`, `/plugins/draft`, `/plugins/prune-drafts`, `/plugins/{key}/verify`, `/approve`, `/promote`, `/enable`, `/disable`, `/deps/install`; `PUT /plugins/{key}/servers`; `DELETE /plugins/{key}` |
+| Host Plugins | `PUT /api/v1/hosts/{identifier}/plugins`; `POST /api/v1/hosts/{identifier}/plugins/{key}/invoke` |
 | Import | `POST /api/v1/import/preview`, `POST /api/v1/import/apply` |
 | Reveal authentication | `POST /api/v1/auth/master/enroll`, `/master/verify`, `/passkey/register/options`, `/passkey/register/verify`, `/reveal/options`, `/reveal/verify` |
 | Secret display | `POST /api/v1/credentials/{identifier}/reveal` after credential-specific reauthentication |

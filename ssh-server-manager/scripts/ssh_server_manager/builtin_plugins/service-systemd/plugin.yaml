@@ -1,0 +1,109 @@
+api_version: hoploom.plugin/v1
+key: official.service-systemd
+name: systemd Services
+version: 1.0.0
+description: Inspect failed and running systemd service units or check a specific unit status.
+tier: declarative
+priority: 50
+capabilities:
+  - kind: host.service
+    match:
+      host_tags:
+        - systemd
+        - linux
+        - prod
+      os_families:
+        - linux
+    operations:
+      - id: failed
+        title: Failed units
+        description: List failed systemd service units.
+        read_only: true
+        data_source:
+          kind: ssh_exec
+          argv:
+            - systemctl
+            - list-units
+            - --type=service
+            - --state=failed
+            - --no-pager
+            - --no-legend
+            - --plain
+          timeout_seconds: 10
+          max_output_bytes: 262144
+        transform:
+          parser: regex_table
+          regex: "^(\\S+)\\s+(\\S+)\\s+(\\S+)\\s+(\\S+)\\s*(.*)$"
+          columns:
+            - Unit
+            - Load
+            - Active
+            - Sub
+            - Description
+          empty_notice: No failed systemd services.
+          metrics:
+            - label: Failed Units
+              aggregation: count
+          view:
+            kind: table
+            title: Failed systemd Services
+      - id: running
+        title: Running services
+        description: List active running systemd services.
+        read_only: true
+        data_source:
+          kind: ssh_exec
+          argv:
+            - systemctl
+            - list-units
+            - --type=service
+            - --state=running
+            - --no-pager
+            - --no-legend
+            - --plain
+          timeout_seconds: 10
+          max_output_bytes: 262144
+        transform:
+          parser: regex_table
+          regex: "^(\\S+)\\s+(\\S+)\\s+(\\S+)\\s+(\\S+)\\s*(.*)$"
+          columns:
+            - Unit
+            - Load
+            - Active
+            - Sub
+            - Description
+          max_rows: 200
+          empty_notice: No running systemd services reported.
+          metrics:
+            - label: Running Units
+              aggregation: count
+          view:
+            kind: table
+            title: Running systemd Services
+      - id: unit-status
+        title: Unit status
+        description: Show systemctl status for one named systemd unit.
+        read_only: true
+        params_schema:
+          unit:
+            type: string
+            required: true
+            pattern: "^[A-Za-z0-9_.@-]{1,128}$"
+            description: systemd unit name (for example nginx.service)
+        data_source:
+          kind: ssh_exec
+          argv:
+            - systemctl
+            - status
+            - "{unit}"
+            - --no-pager
+            - -n
+            - "25"
+          timeout_seconds: 10
+          max_output_bytes: 131072
+        transform:
+          parser: raw_text
+          language: text
+          view:
+            kind: code
+            title: systemd Unit Status

@@ -1,0 +1,74 @@
+api_version: hoploom.plugin/v1
+key: official.service-gpu
+name: NVIDIA GPU Telemetry
+version: 1.0.0
+description: Inspect NVIDIA GPU utilization, VRAM usage, temperature, and active compute processes via nvidia-smi.
+tier: declarative
+priority: 50
+capabilities:
+  - kind: host.service
+    match:
+      host_tags:
+        - gpu
+        - cuda
+        - ml
+        - ai
+      os_families:
+        - linux
+    operations:
+      - id: status
+        title: GPU status
+        description: Query GPU utilization, memory usage, temperature, and power draw.
+        read_only: true
+        data_source:
+          kind: ssh_exec
+          argv:
+            - nvidia-smi
+            - --query-gpu=index,name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw
+            - --format=csv,noheader
+          timeout_seconds: 10
+          max_output_bytes: 131072
+        transform:
+          parser: delimited_text
+          delimiter: ","
+          columns:
+            - Index
+            - GPU
+            - Util
+            - Memory Used
+            - Memory Total
+            - Temp
+            - Power
+          empty_notice: No GPUs reported by nvidia-smi.
+          metrics:
+            - label: GPUs
+              aggregation: count
+          view:
+            kind: table
+            title: NVIDIA GPUs
+      - id: processes
+        title: Compute processes
+        description: List active CUDA compute processes using GPU memory.
+        read_only: true
+        data_source:
+          kind: ssh_exec
+          argv:
+            - nvidia-smi
+            - --query-compute-apps=pid,process_name,used_memory
+            - --format=csv,noheader
+          timeout_seconds: 10
+          max_output_bytes: 131072
+        transform:
+          parser: delimited_text
+          delimiter: ","
+          columns:
+            - PID
+            - Process
+            - GPU Memory
+          empty_notice: No active GPU compute processes.
+          metrics:
+            - label: Active Processes
+              aggregation: count
+          view:
+            kind: table
+            title: GPU Compute Processes

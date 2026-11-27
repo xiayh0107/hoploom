@@ -212,6 +212,7 @@ Only the CLI and Web UI: `pipx install hoploom`, or
 | Doc | Contents |
 |---|---|
 | [docs/installation.md](docs/installation.md) | Per-platform install, requirements, bootstrap |
+| [docs/dependencies.md](docs/dependencies.md) | Feature plans, dependency installation and Python recovery |
 | [docs/quickstart.md](docs/quickstart.md) | First 10 minutes, common workflows |
 | [docs/cli.md](docs/cli.md) | Complete `hoploom` reference |
 | [docs/web-ui.md](docs/web-ui.md) | Web UI walkthrough and its security gates |

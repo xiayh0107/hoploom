@@ -351,3 +351,30 @@ it('shows authentication fallback warnings before the user applies an import',as
   expect(screen.getAllByText('/selected/config')).toHaveLength(2);
   expect(mocked.mock.calls.map(([path])=>path)).toEqual(['/import/preview']);
 });
+
+it('renders bound service plugins from local workspace without invoking SSH until clicked',async()=>{
+  const value=host();
+  const gpuPlugin={
+    id:'p-gpu',plugin_key:'official.service-gpu',name:'NVIDIA GPU Telemetry',version:'1.0.0',description:'Inspect GPUs',
+    tier:'declarative',origin:'builtin',lifecycle:'active',priority:50,capabilities:['host.service'],
+    operations:[{id:'status',title:'GPU status',description:'',capability:'host.service',read_only:true,mutating:false,data_source_kind:'ssh_exec',params_schema:{}}],
+    has_mutating:false,root_path:null,content_sha256:'x',approved_sha256:null,needs_approval:false,status:'ready',status_message:null,
+    python_dependencies:[],env_status:'ready',expires_at:null,last_used_at:null,created_at:'',updated_at:'',servers:[{id:value.id,alias:value.alias}],
+  };
+  mocked.mockImplementation(async(path,options)=>{
+    if(path.endsWith('/workspace'))return {paths:[],skills:[],plugins:[gpuPlugin]};
+    if(path.endsWith('/route'))return {hops:[{alias:value.alias,external:false}],blocked_by:null};
+    if(path.endsWith('/plugins/official.service-gpu/invoke')&&options?.method==='POST'){
+      return {ok:true,plugin_key:'official.service-gpu',plugin_name:'NVIDIA GPU Telemetry',operation:'status',tier:'declarative',origin:'builtin',alias:value.alias,summary:'1 row(s)',truncated:false,latency_ms:12,blocks:[{kind:'metrics',items:[{label:'GPUs',value:'2',tone:'ok'}]}]};
+    }
+    throw new Error(`Unexpected request: ${path}`);
+  });
+  render(<HostsPage hosts={[value]} credentials={[]} runtime={runtime} hash="#/hosts/alpha" onRefresh={vi.fn()} onCreateCredential={vi.fn()}/>);
+  const dialog=await screen.findByRole('dialog',{name:'Host details alpha'});
+  const button=await within(dialog).findByRole('button',{name:'GPU status'});
+  // Opening HostDetails never called /invoke.
+  expect(mocked.mock.calls.some(([path])=>path.includes('/invoke'))).toBe(false);
+  fireEvent.click(button);
+  expect(await within(dialog).findByText('GPUs')).toBeVisible();
+  expect(mocked).toHaveBeenCalledWith('/hosts/host-a/plugins/official.service-gpu/invoke',expect.objectContaining({method:'POST'}));
+});
