@@ -83,7 +83,10 @@ def test_resident_heartbeat_rechecks_only_selected_hosts_and_pauses_rejected_log
 
 
 def test_resident_heartbeat_alerts_when_loopback_disappears_and_returns(monkeypatch):
+    from ssh_server_manager import execution
     from ssh_server_manager.heartbeat import HeartbeatService
+    from ssh_server_manager.host_metadata import UNREACHABLE_ERRORS
+    from ssh_server_manager.operations import CancellationToken
 
     # The detached worker deliberately removes SSM_* variables. Select the
     # requested OpenSSH client for this test and its worker via the test PATH.
@@ -100,6 +103,29 @@ def test_resident_heartbeat_alerts_when_loopback_disappears_and_returns(monkeypa
         host = database.update_server("direct", port=port)
         with (fixture["root"] / "known_hosts").open("a", encoding="utf-8") as handle:
             handle.write(f"[127.0.0.1]:{port} {server.host_key.get_name()} {server.host_key.get_base64()}\n")
+
+        # Check the same port in-process first. A client format change should
+        # report its phase and exit code, never raw diagnostics, paths or keys.
+        runner = SSHRunner(database, ssh_binary=_selected_ssh)
+        config = modern_fixture.render_config(database, ssh_binary=_selected_ssh)
+        evidence = {}
+        capture = execution.capture_command
+
+        def observe(*args, **kwargs):
+            result = capture(*args, **kwargs)
+            markers = ("connecting to", "connect to address", "connect to host", "connection established",
+                       "timed out", "refused", "unknown error", "reset", "closed", "invalid", "failure")
+            evidence.update(exit_code=result.returncode, stderr_length=len(result.stderr),
+                            markers=[word for word in markers if word in result.stderr.casefold()])
+            return result
+
+        with monkeypatch.context() as context:
+            context.setattr(execution, "capture_command", observe)
+            code = runner.heartbeat(host, config, timeout=4, cancel=CancellationToken())
+        runner.close()
+        if code not in UNREACHABLE_ERRORS:
+            pytest.fail(f"Closed loopback port classified as {code}, {evidence}", pytrace=False)
+
         monitor = HeartbeatService(database)
         monitor.configure_alerts(enabled=True, failure_threshold=2)
 

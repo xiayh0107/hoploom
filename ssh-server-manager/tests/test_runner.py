@@ -105,6 +105,28 @@ def test_connect_failure_classification_preserves_auth_and_local_errors(diagnost
     assert classify_error(diagnostic, status) == expected
 
 
+@pytest.mark.parametrize(("suffix", "expected"), [
+    ("", "connection-refused"),
+    ("debug1: Connection established.\r\n", "ssh-failed"),
+    ("debug1: Connection established.\r\nPermission denied (publickey).", "authentication-failed"),
+    ("Host key verification failed.", "host-key-untrusted"),
+    ("debug1: connect to address ::1 port 2222: Unknown error 10060", "timeout"),
+])
+def test_heartbeat_uses_only_final_tcp_failure_without_leaking_debug_lines(password_runner, monkeypatch, suffix, expected):
+    from threading import Event
+
+    runner, host, config = password_runner
+    diagnostics = ("debug1: local identity: Permission denied\r\n"
+                   "debug1: connect to address 127.0.0.1 port 2222: Unknown error 10061\r\n" + suffix)
+
+    def capture(command, **kwargs):
+        assert "LogLevel=DEBUG1" in command and "StrictHostKeyChecking=yes" in command
+        return subprocess.CompletedProcess(command, 255, "", diagnostics)
+
+    monkeypatch.setattr("ssh_server_manager.execution.capture_command", capture)
+    assert runner.heartbeat(host, config, timeout=4, cancel=Event()) == expected
+
+
 def test_test_classifies_auth_failure(tmp_path, monkeypatch):
     database = Database(tmp_path / "manager.db")
     database.create_server(alias="box", hostname="box.example", port=22, username="alice")

@@ -140,20 +140,37 @@ def classify_error(stderr: str, returncode: int) -> str:
         return "dns-failed"
     if "no route to host" in lowered or "network is unreachable" in lowered:
         return "network-unreachable"
-    # Win32 OpenSSH can emit a Winsock message instead of the POSIX
-    # strerror text. Only match a failed TCP connect, not a generic SSH
-    # error or a remote program that happens to print a socket error.
     if returncode == 255:
-        for line in lowered.splitlines():
-            failure = re.fullmatch(r"ssh(?:\.exe)?: connect to host \S+ port \d+: (.+)", line.strip())
-            if failure:
-                reason = failure[1]
-                if "actively refused" in reason or re.search(r"\b10061\b", reason):
-                    return "connection-refused"
-                return "network-unreachable"
+        failure = re.search(r"(?m)^ssh(?:\.exe)?: connect to host \S+ port \d+: ([^\r\n]*)", lowered)
+        if failure:
+            return _connect_error(failure[1])
     if returncode == 127:
         return "ssh-not-found"
     return "ssh-failed"
+
+
+def _connect_error(reason: str) -> str:
+    if "refused" in reason or re.search(r"\b10061\b", reason):
+        return "connection-refused"
+    if "timed out" in reason or re.search(r"\b10060\b", reason):
+        return "timeout"
+    return "network-unreachable"
+
+
+def _check_error(stderr: str, returncode: int) -> str:
+    """Use the SSH client's connection stage without exposing debug records."""
+    code = classify_error(connection_diagnostics(stderr), returncode)
+    if code != "ssh-failed":
+        return code
+    # Some Windows clients omit the final connect diagnostic. An earlier
+    # failed address does not count if a later address connected.
+    for line in reversed(stderr.casefold().splitlines()):
+        if line.startswith("debug1: connection established"):
+            break
+        failure = re.fullmatch(r"debug1: connect to address \S+ port \d+: (.*)", line)
+        if failure:
+            return _connect_error(failure[1])
+    return code
 
 
 # (os-release ID prefix, family, conventional package manager). Prefix matching
@@ -1743,16 +1760,16 @@ class SSHRunner:
             self.ssh_binary, "-F", str(config), "-n", "-T",
             "-o", "StrictHostKeyChecking=yes", "-o", "NumberOfPasswordPrompts=1",
             "-o", f"ConnectTimeout={timeout}", "-o", "ConnectionAttempts=1",
-            "-o", "GSSAPIAuthentication=no", "-o", "LogLevel=ERROR", server["alias"], "true",
+            "-o", "GSSAPIAuthentication=no", "-o", "LogLevel=DEBUG1", server["alias"], "true",
         ]
         try:
             result = capture_command(command, env=environment, timeout=timeout, cancel=cancel,
-                                     stdout_limit=16384, stderr_limit=16384)
+                                     stdout_limit=16384, stderr_limit=65536)
         except subprocess.TimeoutExpired:
             return "timeout"
         except OSError:
             return "ssh-not-found"
-        return classify_error(result.stderr, result.returncode) if result.returncode else None
+        return _check_error(result.stderr, result.returncode) if result.returncode else None
 
     def test(self, identifier: str, *, timeout: int = 8) -> dict[str, Any]:
         server = self.database.get_server(identifier)
@@ -1777,7 +1794,7 @@ class SSHRunner:
             stderr = result.stderr
             success = result.returncode == 0
             diagnostics = connection_diagnostics(result.stderr)
-            error_code = None if success else classify_error(diagnostics, result.returncode)
+            error_code = None if success else _check_error(stderr, result.returncode)
             message = "connection succeeded" if success else redact(diagnostics or "SSH returned no diagnostics")
         except subprocess.TimeoutExpired:
             latency = round((time.monotonic() - start) * 1000)
