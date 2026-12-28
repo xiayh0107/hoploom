@@ -2,91 +2,88 @@
 
 ## Unreleased
 
-- Add `--task-json` for six agent workflows and structured outcomes on
-  matching MCP tools and Web checks. Preserve the existing `--json` formats.
-  Commands and transfers require verification after ambiguous failures.
-- Add host actions, saved filters, keyboard shortcuts, atomic tag review,
-  session progress, cancelable checks and narrow layouts. Restoring a file
-  page through history requires an explicit SFTP read.
-- Record explicit host checks without their output. Filter local audit
-  events by result and review a forward with `tunnel close NAME --preview`.
-- Exercise first connection, installer links, pipx removal and large local
-  inventories in the platform matrix. Include a minimal field-only issue form.
+## 0.13.0 — 2026-12-28
 
-- Guide first connections from local `doctor` next steps through SSH import,
-  credential binding and an explicit host check. Preview conflicts and
-  protect Web UI imports against a changed plan.
-- Add per-host heartbeat intervals, failure thresholds and web and desktop
-  notification switches. Use **Heartbeat settings** or `hoploom heartbeat policy`
-  to update up to 64 hosts together, preserving or resetting individual fields.
-  The running worker reschedules checks without changing the monitored hosts.
-- Add opt-in offline and recovery alerts in **Hosts → Heartbeat → Alerts**
-  and `hoploom heartbeat alerts`. Set a default failure threshold and
-  optionally show desktop notifications. SQLite schema 10
-  preserves counters and the latest 50 alert transitions across restarts.
-  Update clients sharing the database before opening it with this version.
-- Add **Start at login** in Hosts and `hoploom heartbeat autostart` on
-  macOS, Linux and Windows. Save per-inventory host selections and schedules
-  separately from the current worker. Login startup defaults to off.
-- Add an opt-in resident `hoploom heartbeat` service with bounded SSH checks,
-  per-host or inventory-wide monitoring, automatic login and trust pauses,
-  and explicit start, status and stop controls. Show live updates in Hosts
-  and expose saved observations and service state through MCP.
-- Add `hoploom env` for local execution environments, a persistent default,
-  conversation-specific host selection and confirmed removal. Allow
-  `--default` or `--session` on checks, diagnosis, connect and exec.
-- Show cached availability and last heartbeat across CLI, Hosts and MCP.
-  Offer alternative hosts after SSH failures without automatic retries.
-  Page large MCP inventories and keep chat selections separate.
-- Add a modular plugin architecture and bounded remote file preview across the
-  CLI, local Web UI, MCP server, and `dsh-hoploom` embedded panel
-  (SQLite schema 8 -> 9 with `plugins` and `server_plugins`, plus
-  `hoploom preview` and `hoploom plugin ...` subcommands):
-  - Ship 7 built-in zero-dependency Tier A (`declarative`) plugins
-    (`official.preview-text`, `official.preview-media`,
-    `official.service-gpu`, `official.service-docker`,
-    `official.service-systemd`, `official.service-slurm`,
-    `official.service-webui-tunnel`) plus 3 install-on-demand official Tier B
-    (`python_script`) heavy-data previewers (`official.preview-archive`,
-    `official.preview-data`, `official.preview-document`) with isolated
-    per-plugin Python environments (`uv` with `venv + pip` fallback).
-  - Add dual-channel bounded file slicing (`file_slice`) and ephemeral
-    read-only staging (`file_stage`), failing explicitly with
-    `range_unsupported_on_sftp_only_host` on oversized SFTP-only hosts rather
-    than downloading full files.
-  - Enforce out-of-process Tier B execution (`<python> -I`) with sanitized
-    environments, SHA-256 directory approval locks (rejecting symlinks and
-    blocking execution on post-approval edits), `file.previewer` capability
-    ceilings, 7-day draft TTL with `prune-drafts`, separate
-    `hoploom.plugins.export` v1 bundles (keeping `ssh-server-manager.export`
-    v1 byte-identical), and payload-free audit records.
-  - Add the Web UI **Plugins** hub (`#/plugins`), **Files** explicit preview
-    drawer, **Host details** Services card, and typed `PluginBlockRenderer`
-    within existing gzip budgets and strict CSP (`img-src 'self' data: blob:`),
-    preserving zero implicit remote calls on inventory load, directory listing,
-    row selection, or opening host details.
-  - Extend `hoploom mcp serve` with `resolve_plugins` (default read-only),
-    `preview_file`, and read-only `invoke_plugin` (respecting `--allow-remote`,
-    `--allow-exec`, and `--allow-command`, and always refusing mutating plugin
-    operations). See [Plugins & Preview](docs/plugins.md).
+**Upgrade all clients sharing an inventory together.** Opening the
+database with 0.13.0 migrates it to SQLite schema 10
+for plugin bindings and heartbeat history. Older clients cannot open it.
 
-- Add feature-based local dependency planning and installation with
-  `hoploom deps plan/install` (core by default; mount, mosh and GeoIP on
-  request). Plans choose supported platform recipes and distinguish automatic,
-  manual, and unsupported steps; installs use bounded noninteractive commands
-  and recheck availability. Neither command reads the inventory or vault.
-- Improve source bootstrap recovery: prefer existing uv, allow interpreter
-  selection, verify the isolated `.venv`, install runtime dependencies by
-  default, add test dependencies only with `--dev`, and preserve a broken
-  environment with `--rebuild` instead of deleting it.
+### Execution environments and monitoring
 
-- Fix first-run health checks reporting installation failure when optional
-  `mount`, `mosh`, or `geoip` capabilities are unavailable (#21). `doctor`
-  marks these rows `required: false`, preserves their availability and
-  messages, and summarizes limitations in `warnings`. Only required checks
-  determine top-level `ok` and the exit code, so both one-line installers
-  complete with optional warnings while still stopping on required failures.
-  Agent onboarding now continues without installing unused optional features.
+- Use `hoploom env` to list environments, set a default, switch hosts for a
+  single conversation or confirm removal of a profile. Checks, diagnosis,
+  connections and commands accept `--default` and `--session`.
+- See availability and the last heartbeat in the CLI, **Hosts** and MCP.
+  After a connection failure, choose another host without automatically
+  replaying the command. MCP supports paging through large inventories.
+- Start, inspect or stop `hoploom heartbeat` for selected hosts or the entire
+  inventory. The service limits concurrent SSH checks and pauses on login
+  or host key failures. **Start at login** and `hoploom heartbeat autostart`
+  save a schedule on macOS, Linux and Windows. Both monitoring and login
+  startup are off by default.
+- Enable offline and recovery alerts in **Hosts → Heartbeat → Alerts** or
+  with `hoploom heartbeat alerts`. Failure counters and the latest 50 alert
+  transitions survive restarts.
+- Set the interval, consecutive failure threshold and web or desktop
+  notifications per host. Use **Heartbeat settings** or
+  `hoploom heartbeat policy` to update up to 64 hosts together. Change or
+  reset individual fields while the service keeps its current host selection.
+
+### Agent workflows and Web UI
+
+- Follow `doctor` guidance through SSH import, credential binding and a first
+  explicit check. Review conflicts before importing. The Web UI detects a
+  changed import plan before applying it.
+- Request `--task-json` for [six agent workflows](docs/agent-tasks.md).
+  Corresponding MCP tools and Web checks report structured outcomes.
+  Existing `--json` responses are unchanged. Verify uncertain command or
+  transfer results before retrying.
+- Use saved filters, keyboard shortcuts, host actions, atomic tag updates,
+  session progress and cancelable checks. The UI adapts to narrow screens
+  and adds split file previews. Returning to a file through history requires
+  an explicit SFTP read.
+- Filter audit events by result and review a forward with
+  `tunnel close NAME --preview`. Explicit host checks record the outcome
+  without saving command output.
+
+### Plugins and remote previews
+
+- Manage plugins with `hoploom plugin` and preview files with `hoploom preview`.
+  The Web UI and embedded panel offer **Plugins**, a preview drawer in **Files**
+  and a **Services** card in host details. Selecting a file or opening host
+  details never starts a remote preview.
+- Seven built-in declarative plugins cover text, media, GPU, Docker, systemd,
+  Slurm and Web UI tunnels. Install archive, data and document previewers on
+  demand in separate Python environments using `uv` or `venv` and `pip`.
+- Bound file reads with `file_slice` and temporary read-only `file_stage`.
+  Oversized files on SFTP-only hosts return `range_unsupported_on_sftp_only_host`
+  when a partial read is unavailable.
+- Run Python previewers out of process with restricted capabilities and a
+  sanitized environment. Approval checks reject symlinks and detect changed
+  files. Use `prune-drafts` for seven-day-old drafts. Plugin bundles use
+  `hoploom.plugins.export` v1 separately from the existing inventory format.
+- MCP adds `resolve_plugins`, `preview_file` and read-only `invoke_plugin`.
+  Remote and command policies still apply. See [Plugins & Preview](docs/plugins.md).
+
+### Installation and compatibility
+
+- Plan or install local dependencies with `hoploom deps plan` and
+  `hoploom deps install`. Core dependencies are the default. Request mount,
+  mosh and GeoIP separately. The commands recheck availability without
+  opening the inventory or vault.
+- Source bootstrap supports interpreter selection, prefers an existing
+  `uv` and verifies the isolated environment. Use `--dev` for test
+  dependencies or `--rebuild` to preserve a broken environment during recovery.
+- Fix optional dependencies causing first-run installation failures (#21).
+  `doctor` reports these limitations in `warnings`. Only required checks
+  determine the overall result and exit code.
+- On Windows, distinguish failed SSH address attempts from subsequent
+  successful connections. Preserve config paths through ProxyJump in both
+  system OpenSSH and Git SSH. Retry brief file-sharing conflicts during
+  heartbeat status updates and shutdown.
+- Test first connections, installer links, pipx removal and large inventories
+  across platforms. Windows checks exercise both SSH clients against pinned
+  loopback hosts, including offline alerts, recovery, jumps and file transfers.
 
 ## 0.12.1 — 2026-11-12
 
