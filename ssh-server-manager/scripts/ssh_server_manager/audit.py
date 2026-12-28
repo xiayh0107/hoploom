@@ -199,12 +199,36 @@ def record(event: str, *, actor: str = "cli", **fields: Any) -> dict[str, Any] |
     return entry
 
 
+def record_probe(result: dict[str, Any], *, actor: str, observe: bool = False) -> None:
+    """Record explicit checks only. Never journal probe output or heartbeat ticks."""
+    event = "host_observe" if observe else "mcp_test" if actor == "mcp" else "host_check"
+    record(event, actor=actor, alias=result.get("alias"), ok=bool(result.get("ok")),
+           error_code=result.get("error_code"))
+
+
+def outcome(entry: dict[str, Any]) -> str:
+    """Requests and incomplete history never count as a successful completion."""
+    event = entry["event"]
+    if event == "reveal_denied":
+        return "refused"
+    if entry.get("returncode") is not None:
+        return "succeeded" if entry["returncode"] == 0 else "failed"
+    if entry.get("ok") is not None:
+        return "succeeded" if entry["ok"] else "failed"
+    if entry.get("error_code"):
+        return "failed"
+    if event in ("reveal", "tunnel_open", "tunnel_close", "environment_remove", "environment_selection"):
+        return "succeeded"
+    return "unconfirmed"
+
+
 def read_events(
     *,
     limit: int = DEFAULT_LIMIT,
     alias: str | None = None,
     events: Iterable[str] | None = None,
     since: str | None = None,
+    result: str | None = None,
 ) -> list[dict[str, Any]]:
     """Read the log newest-first, skipping lines that are not valid events."""
     chunks: list[str] = []
@@ -234,6 +258,8 @@ def read_events(
         if alias_key is not None and str(entry.get("alias", "")).casefold() != alias_key:
             continue
         if since is not None and str(entry.get("at", "")) < since:
+            continue
+        if result and outcome(entry) != result:
             continue
         collected.append(entry)
     collected.reverse()

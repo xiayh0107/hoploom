@@ -356,6 +356,11 @@ def test_open_records_the_process_and_close_stops_it(database, tmp_path):
         assert again["already_open"] is True
         assert again["pid"] == opened["pid"]
 
+        preview = tunnels.close_tunnel(database, profile["name"], preview=True)
+        assert preview["running"] and preview["preview"] and not preview["closed"]
+        assert preview["pid"] == opened["pid"] and preview["forward"] == profile["forward"]
+        assert tunnels.summarize(database)[0]["running"]
+
         closed = tunnels.close_tunnel(database, profile["name"])
         assert closed["closed"] is True
         assert tunnels.process_alive(opened["pid"]) is False

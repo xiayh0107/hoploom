@@ -16,9 +16,68 @@ transaction, so an invalid host assignment rolls the complete change back.
 
 Connection status is a timestamped observation, not a persistent online flag.
 Successful SFTP browsing and explicit host SSH tests both update it. The UI
-shows saved status and observation times; it does not probe every stored host
-in the background. Independent credential probes have separate history and
+shows saved status and observation times. A separately enabled heartbeat
+worker can refresh them. Independent credential probes have separate history and
 never change a host's health record.
+
+`execution.default` and `execution.session.<label>` in `settings` hold stable
+server IDs. Each local, non-secret conversation label has its own selection.
+Selection writes validate the host under the SQLite write lock. A rename keeps
+the ID. Deletion and changes to hostname, port or username clear matching
+selections in the same transaction. A named lookup never uses another scope.
+Selections stay outside portable exports. Selection audit records contain the
+scope and alias when set, without the conversation label.
+
+`last_heartbeat_at` projects `last_success_at`. Successful SSH checks,
+directory connections and ordinary SSH commands or sessions refresh it.
+Session duration is excluded from check latency. An ordinary command failure
+or local command deadline leaves reachability unchanged. A classified SSH
+connection error can update the check result without erasing the heartbeat.
+After five minutes without a fresh observation `availability` becomes `stale`. Address
+and login changes invalidate previous connection results. A username change
+preserves system facts for the same endpoint.
+
+The optional worker writes health fields on each completed SSH check.
+It leaves the profile's `updated_at` unchanged so a heartbeat cannot reset
+an open editor. Conditional writes compare the profile ID, endpoint, login,
+credential binding, profile revision and prior `last_test_at`. An edit, manual
+test or deletion during a probe invalidates its result. The service record
+and OS lock live beside the database in a private directory. Opting in to
+login startup adds `autostart.json` there. It stores the stable host IDs
+(explicit null for all), schedule, SSH configuration path, runtime and
+executor overrides, registration type and a fingerprint of the login item.
+Credentials, agent sockets and UI session material stay out of the file.
+These settings are excluded from portable exports. See
+[background heartbeats](../docs/cli.md#background-heartbeats).
+
+### Per-host heartbeat settings
+
+The existing SQLite `settings` table stores only explicit fields in
+`heartbeat.host.<id>` rows. Missing intervals follow the active worker.
+Missing notification fields and thresholds follow `heartbeat.alerts`.
+A transaction updates all selected rows and advances `heartbeat.policy_revision`
+when the overrides change. Readers use this opaque value as `policy_cursor`.
+These writes leave host revisions and monitoring scope untouched. Renaming a
+host retains its settings. Deleting the host or clearing its last override
+removes the row. Portable exports exclude these local settings.
+
+### Heartbeat alerts
+
+Schema 10 adds `heartbeat_streaks` and `heartbeat_events` without deriving
+outages from earlier observations. The `heartbeat.alerts` setting holds the
+inventory defaults. Each streak belongs to one stable host ID. A transaction
+records the observation, updates its streak and appends any transition.
+Authentication or trust failures cannot open an outage. Only a successful
+observation can record recovery. A threshold change applies on the next
+observation. Turning off alerts clears the affected host's streak and any
+pending desktop notifications while retaining its event history.
+
+Events use increasing SQLite IDs and retain at most 50 rows. They contain no
+SSH output, addresses or credentials. The worker claims pending desktop
+notifications before dispatch, outside the observation transaction. It
+discards stale pending deliveries on startup. Removing a host or changing its
+address, login, credential binding or jump route clears its alert state and
+history. Alias changes preserve the host ID. Alerts stay out of portable exports.
 
 SQLite schema 6 adds nullable `facts`, `last_success_at`, `last_resolved_ip`,
 `host_key`, and `geo` fields. Successful diagnostics retain sanitized system

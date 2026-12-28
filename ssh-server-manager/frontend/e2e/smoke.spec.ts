@@ -1,4 +1,5 @@
 import {test, expect, type Locator, type Page} from '@playwright/test';
+import type {HeartbeatAlerts, HeartbeatPolicy} from '../src/types';
 
 test.setTimeout(30_000);
 
@@ -21,7 +22,7 @@ const credential = {id: 'credential-key', label: 'Deployment key', kind: 'key', 
   key_metadata: {path: '/fixture/keys/deploy_ed25519', status: 'valid', format: 'openssh', encrypted: true,
     algorithm: 'Ed25519', fingerprint: 'SHA256:browser-fixture', bits: 256,
     permissions: {method: 'posix_mode', assessment: 'secure', mode: '0600'}, observed_at: observed}};
-const runtime = {api_version: '1', version: '0.11.0', ui: 'modern', shell: 'web', csrf: 'browser-fixture-csrf', server_time: new Date().toISOString(),
+const runtime = {api_version: '1', version: '0.12.1', ui: 'modern', shell: 'web', csrf: 'browser-fixture-csrf', server_time: new Date().toISOString(),
   auth: {master_password_enrolled: false, passkeys: 0, webauthn_available: false},
   session: {expires_at: new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString()}, vault: {name: 'Fixture vault', status: 'ready'},
   capabilities: {bulk_checks: true, credentials: true, file_conflicts: true, files: true, host_routes: true, hosts: true, skills: true,
@@ -45,10 +46,30 @@ const seedEntries = [
 ];
 type RequestRecord = {method: string; path: string; body: string | null};
 
-async function mockApi(page: Page, empty = false, unobserved = false, seedHosts = hosts) {
+async function mockApi(page: Page, empty = false, unobserved = false, seedHosts = hosts, heartbeat = false) {
   const requests: RequestRecord[] = [], unexpected: string[] = [], errors: string[] = [];
-  const inventory = seedHosts.map(value => ({...value, facts: unobserved ? null : {...value.facts, observed_at: new Date().toISOString()}}));
+  const inventory = seedHosts.map(value => ({
+    ...value, facts: unobserved ? null : {...value.facts, observed_at: new Date().toISOString()},
+    is_default: false, last_heartbeat_at: value.last_test_at ? value.last_success_at : null,
+    availability: !value.last_test_at ? 'unknown' : value.last_test_status === 'failed' ? 'failed'
+      : Date.now() - Date.parse(value.last_test_at) > 300_000 ? 'stale' : 'online',
+  }));
   let paths = seedPaths.map(value => ({...value}));
+  let imported = false, createdAgent: {kind: string; label: string; id: string} | undefined;
+  let service: {running: boolean; started_at?: string; interval?: number} = {running: false};
+  let startup: {enabled: boolean} = {enabled: false};
+  const policies: Record<string, HeartbeatPolicy> = {};
+  let revision = 0;
+  const alerts: HeartbeatAlerts = {
+    settings: {enabled: false, failure_threshold: 3, desktop_enabled: false}, offline_ids: [], recent: [],
+  };
+  const sendAlert = (kind: 'offline' | 'recovered') => {
+    const host_id = hosts[1].id;
+    alerts.offline_ids = kind === 'offline' ? [host_id] : [];
+    alerts.recent.unshift({id: alerts.recent.length + 1, host_id, kind, occurred_at: new Date().toISOString(),
+      failures: alerts.settings.failure_threshold, desktop_failed: false});
+  };
+  let heartbeatReads = 0;
   page.on('pageerror', error => errors.push(error.message));
   await page.route('**/api/v1/**', async route => {
     const request = route.request(), url = new URL(request.url());
@@ -60,9 +81,96 @@ async function mockApi(page: Page, empty = false, unobserved = false, seedHosts 
       unexpected.push(`Missing CSRF: ${method} ${url.pathname}`);
       return reply({error: 'csrf_failed', message: 'Fixture CSRF verification failed'}, 403);
     }
-    if (method === 'GET' && parts[0] === 'runtime') return reply(runtime);
-    if (method === 'GET' && parts[0] === 'hosts' && parts.length === 1) return reply(empty ? [] : inventory);
-    if (method === 'GET' && parts[0] === 'credentials' && parts.length === 1) return reply(empty ? [] : [credential]);
+    if (method === 'GET' && parts[0] === 'runtime') return reply({...runtime, capabilities: {...runtime.capabilities, heartbeat, heartbeat_autostart: heartbeat}});
+    if (heartbeat && parts[0] === 'heartbeat') {
+      if (parts[1] === 'policies' && method === 'PATCH') {
+        const body = request.postDataJSON();
+        if (body.policy_cursor !== String(revision)) return reply({message: 'Stale settings'}, 409);
+        for (const id of body.host_ids) {
+          const policy = {...policies[id], ...body.changes};
+          if (Object.values(policy).every(field => field == null)) delete policies[id];
+          else policies[id] = policy;
+        }
+        revision += 1;
+        return reply({policies, policy_cursor: String(revision), alerts});
+      }
+      if (parts[1] === 'alerts' && method === 'PUT') {
+        alerts.settings = request.postDataJSON();
+        if (!alerts.settings.enabled) alerts.offline_ids = [];
+        return reply(alerts);
+      }
+      if (parts[1] === 'autostart' && (method === 'GET' || method === 'PUT')) {
+        if (method === 'PUT') {
+          const body = request.postDataJSON();
+          if (body.interval < body.timeout) return reply({message: 'Timeout must fit the interval.'}, 422);
+          startup = !body.enabled ? {enabled: false} : body.started_at
+            ? {...service, enabled: true} : {...body, host_ids: body.identifiers, concurrency: 4};
+        }
+        return reply({supported: true, backend: 'launchd', ...startup});
+      }
+      if (method === 'POST' && parts[1] === 'start') {
+        const body = request.postDataJSON();
+        service = {...body, host_ids: body.identifiers, running: true, started_at: new Date().toISOString(), concurrency: 4, checked: 0, failed: 0};
+        return reply(service);
+      }
+      if (method === 'POST' && parts[1] === 'stop') {
+        if (!service.started_at || request.postDataJSON().started_at !== service.started_at) return reply({}, 409);
+        service = {running: false};
+        return reply(service);
+      }
+      if (method === 'GET') {
+        const changed = service.running && ++heartbeatReads === 2;
+        const stamp = new Date().toISOString();
+        const changes = changed ? [{id: hosts[1].id, updated_at: observed, availability: 'online',
+          last_test_at: stamp, last_test_status: 'ok', last_test_error_code: null, last_test_latency_ms: 8,
+          last_success_at: stamp, last_heartbeat_at: stamp, status_expires_at: new Date(Date.now() + 300_000).toISOString()}] : [];
+        return reply({service, alerts, host_count: inventory.length, changes, cursor: changed ? stamp : (url.searchParams.get('since') || ''),
+          policies: url.searchParams.get('policy_cursor') === String(revision) ? null : policies, policy_cursor: String(revision)});
+      }
+    }
+    if (method === 'GET' && parts[0] === 'tunnels') return reply(inventory.slice(0, 2).map(item => ({
+      id: 'tunnel-' + item.id, name: 'port-' + item.alias, server: item.alias, kind: 'local', running: true,
+      pid: 42, forward: '8080:localhost:8080', bind_host: '127.0.0.1', bind_port: 8080,
+    })));
+    if (method === 'GET' && parts[0] === 'audit') {
+      const events = inventory.slice(0, 2).map((item, i) => ({
+        alias: item.alias, event: 'host_check', at: new Date().toISOString(), actor: 'web', ok: !!i,
+        outcome: i ? 'succeeded' : 'failed', error_code: i ? null : 'timeout',
+      })).filter(row => ['alias', 'outcome'].every(k => !url.searchParams.has(k) || row[k as 'alias'|'outcome'] === url.searchParams.get(k)));
+      return reply({events, count: events.length, segments: []});
+    }
+    if (method === 'POST' && parts[0] === 'hosts' && parts.length === 1) {
+      const created = {...inventory[0], ...request.postDataJSON(), id: 'new-id'};
+      inventory.push(created);
+      return reply(created, 201);
+    }
+    if (method === 'PUT' && parts[0] === 'hosts' && parts[1] === 'tags') {
+      const {hosts: selection, tags} = request.postDataJSON();
+      for (const host of inventory) if (selection.some((row: {id: string}) => row.id === host.id)) host.tags = tags;
+      return reply({changed: selection.length, tags});
+    }
+    if (empty && method === 'POST' && parts[0] === 'import') {
+      const current = inventory[0], revision = '1'.repeat(64);
+      if (parts[1] === 'preview') return reply({config: 'fixture', revision, items: [{action: 'add', server: current}],
+        errors: [], warnings: [], skipped_patterns: []});
+      if (parts[1] === 'apply' && request.postDataJSON().expected_revision === revision) {
+        imported = true;
+        Object.assign(current, {credential_id: null, credential_label: null, credential_kind: null, last_test_at: null,
+          last_test_status: null, last_heartbeat_at: null, last_success_at: null, availability: 'unknown'});
+        return reply({added: [current.alias], updated: [], unchanged: [], skipped: [], errors: []});
+      }
+    }
+    if (imported && method === 'POST' && parts[0] === 'credentials' && request.postDataJSON().kind === 'agent') {
+      createdAgent = {id: 'agent', kind: 'agent', label: request.postDataJSON().label};
+      return reply(createdAgent);
+    }
+    if (imported && method === 'PATCH' && parts[0] === 'hosts' && parts[1] === inventory[0].id && createdAgent) {
+      Object.assign(inventory[0], {credential_id: request.postDataJSON().credential_id,
+        credential_kind: 'agent', credential_label: createdAgent.label});
+      return reply(inventory[0]);
+    }
+    if (method === 'GET' && parts[0] === 'hosts' && parts.length === 1) return reply(empty && !imported ? [] : inventory);
+    if (method === 'GET' && parts[0] === 'credentials' && parts.length === 1) return reply(createdAgent ? [createdAgent] : empty ? [] : [credential]);
     if (method === 'GET' && parts[0] === 'credentials' && parts[1] === credential.id && parts[2] === 'deletion-preview') {
       return reply({credential_id: credential.id, expected_updated_at: credential.updated_at,
         expected_host_ids: hosts.map(value => value.id).sort(), hosts: hosts.map(({id, alias}) => ({id, alias})),
@@ -77,7 +185,7 @@ async function mockApi(page: Page, empty = false, unobserved = false, seedHosts 
         .map(event => JSON.stringify(event)).join('\n') + '\n';
       return route.fulfill({status: 200, contentType: 'application/x-ndjson', body: lines});
     }
-    if (method === 'GET' && parts[0] === 'contexts') return reply(empty ? [] : [{name: 'production', count: hosts.length}]);
+    if (method === 'GET' && parts[0] === 'contexts') return reply(empty ? [] : [{name: 'production', count: inventory.length}]);
     if (method === 'GET' && parts[0] === 'skills') return reply(empty ? [] : [skill]);
     const gpuPlugin = {
       id: 'plugin-gpu', plugin_key: 'official.service-gpu', name: 'NVIDIA GPU Telemetry', version: '1.0.0',
@@ -103,6 +211,14 @@ async function mockApi(page: Page, empty = false, unobserved = false, seedHosts 
         return reply({results: inventory.filter(value => identifiers.includes(value.id)).map(collect)});
       }
       const current = inventory.find(value => value.id === parts[1]);
+      if (current && method === 'DELETE' && parts.length === 2) {
+        inventory.splice(inventory.indexOf(current), 1);
+        return reply(current);
+      }
+      if (current && method === 'PUT' && parts[2] === 'default') {
+        for (const host of inventory) host.is_default = host === current && request.postDataJSON().enabled;
+        return reply(current);
+      }
       if (current && method === 'GET' && parts.length === 2) return reply(current);
       if (current && method === 'GET' && parts[2] === 'workspace') return reply({server: current, host: current, credential, paths, skills: [skill], plugins: empty ? [] : [gpuPlugin]});
       if (current && method === 'POST' && parts[2] === 'files' && parts[3] === 'preview') {
@@ -124,6 +240,15 @@ async function mockApi(page: Page, empty = false, unobserved = false, seedHosts 
       }
       if (current && method === 'GET' && parts[2] === 'route') return reply({alias: current.alias, blocked_by: null,
         hops: [...current.proxy_jumps.map(alias => ({alias, external: true})), {alias: current.alias, external: false}]});
+      if (current?.id === hosts[1].id && method === 'POST' && parts[2] === 'test') {
+        Object.assign(current, {last_test_at: new Date().toISOString(), last_test_status: 'failed',
+          last_test_error_code: 'timeout', availability: 'unreachable'});
+        return reply({alias: current.alias, ok: false, error_code: 'timeout', message: 'Connection timed out', latency_ms: 8000});
+      }
+      if (current && imported && method === 'POST' && parts[2] === 'test') {
+        const now = new Date().toISOString();
+        Object.assign(current, {last_test_at: now, last_test_status: 'ok', last_heartbeat_at: now, last_success_at: now, availability: 'online'});
+      }
       if (current && method === 'POST' && parts[2] === 'test') return reply({alias: current.alias, ok: true,
         error_code: null, message: 'Connection checked', latency_ms: 24, checked_at: observed});
       if (current && method === 'POST' && parts[2] === 'diagnose') return reply({alias: current.alias, checks: []});
@@ -172,7 +297,11 @@ async function mockApi(page: Page, empty = false, unobserved = false, seedHosts 
     unexpected.push(`${method} ${url.pathname}`);
     return reply({error: 'fixture_unhandled', message: 'Unhandled browser fixture request'}, 500);
   });
-  return {requests, unexpected, errors};
+  const setHostPolicy = (id: string, settings: HeartbeatPolicy) => {
+    policies[id] = settings;
+    revision += 1;
+  };
+  return {requests, unexpected, errors, sendAlert, setHostPolicy};
 }
 
 const nav = (page: Page, label: string) => page.getByRole('navigation', {name: 'Primary navigation'}).getByRole('link', {name: new RegExp(`^${label}(?:\\s*\\d+)?$`)});
@@ -226,7 +355,11 @@ test('Paper route fixture keeps children beside their jump hosts in privacy mode
     demo('lab-build', 'debian', 'Debian 12', ['lab-gateway'], 'Lab'),
     {...demo('nas-home', 'unknown', 'OS unknown'), facts: null, credential_id: null, credential_kind: null, credential_label: null, tags: [], last_test_at: null, last_test_status: null},
   ];
-  await page.route('**/api/v1/hosts', route => route.fulfill({json: inventory}));
+  await page.route('**/api/v1/hosts', route => route.fulfill({json: inventory.map(value => ({
+    ...value, is_default: false, last_heartbeat_at: value.last_test_at ? value.last_success_at : null,
+    last_test_at: value.last_test_status === 'failed' ? new Date().toISOString() : value.last_test_at,
+    availability: !value.last_test_at ? 'unknown' : value.last_test_status === 'failed' ? 'failed' : 'stale',
+  }))}));
   await page.goto('/assets/');
   await page.getByRole('button', {name: 'Hide details', exact: true}).click();
   expect(await page.locator('.host-row').evaluateAll(nodes => nodes.map(node => node.getAttribute('data-host')))).toEqual([
@@ -243,7 +376,323 @@ test('Paper route fixture keeps children beside their jump hosts in privacy mode
   assertClean(state);
 });
 
+test('removing the default host from details requires confirmation and only deletes once', async ({page}) => {
+  const state = await mockApi(page);
+  await page.goto('/assets/#/hosts/stage-api-01');
+  const drawer = page.getByRole('dialog', {name: 'Host details stage-api-01'});
+  await drawer.getByRole('button', {name: 'Set as default'}).click();
+  await expect(drawer.getByText('Default execution host')).toBeVisible();
+  const remove = drawer.getByRole('button', {name: 'Remove host…'});
+  const confirm = page.getByRole('dialog', {name: 'Remove stage-api-01?'});
+  await remove.click();
+  await expect(confirm).toContainText('default execution host will be cleared');
+  await confirm.getByRole('button', {name: 'Cancel'}).click();
+  await expect(confirm).toHaveCount(0);
+  expect(state.requests.filter(request => request.method === 'DELETE')).toHaveLength(0);
+  await remove.click();
+  await confirm.getByRole('button', {name: 'Remove host', exact: true}).click();
+  await expect(page).toHaveURL(/#\/hosts$/);
+  await expect(page.locator('.host-row')).toHaveCount(hosts.length - 1);
+  await expect(page.getByRole('button', {name: 'stage-api-01', exact: true})).toHaveCount(0);
+  await page.goBack();
+  await page.goForward();
+  expect(state.requests.filter(request => request.method !== 'GET').map(request => request.method)).toEqual(['PUT', 'DELETE']);
+  assertClean(state);
+});
+
+test('start at login copies the running worker even when the current selection is empty', async ({page}) => {
+  const state = await mockApi(page, false, false, hosts, true);
+  await page.goto('/assets/');
+  const select = page.getByRole('checkbox', {name: 'Select stage-api-01', exact: true});
+  await select.check();
+  await page.getByRole('button', {name: 'Heartbeat · Off'}).click();
+  const dialog = page.getByRole('dialog', {name: 'Background heartbeat'});
+  await dialog.getByRole('button', {name: 'Start heartbeat'}).click();
+  await expect(dialog.getByRole('button', {name: 'Stop heartbeat'})).toBeVisible();
+  await page.goBack();
+  await select.uncheck();
+  await page.getByRole('button', {name: 'Heartbeat · 30s'}).click();
+  const toggle = dialog.getByRole('switch', {name: 'Start at login'});
+  await toggle.click();
+  await expect(toggle).toBeChecked();
+  await dialog.getByRole('button', {name: 'Stop heartbeat'}).click();
+  await expect(dialog).toContainText('All hosts (3)');
+  await expect(dialog.locator('.heartbeat-login')).toContainText('stage-api-01');
+  await expect(toggle).toBeChecked();
+  const changes = state.requests.filter(request => request.method === 'PUT');
+  expect(changes).toHaveLength(1);
+  expect(JSON.parse(changes[0].body!)).toEqual({enabled: true, started_at: expect.any(String)});
+  assertClean(state);
+});
+
+test('heartbeat settings preview all 64 selected hosts and prevent an oversized batch', async ({page}) => {
+  const inventory = Array.from({length: 65}, (_, i) => host(`worker-${i}`, `worker-id-${i}`));
+  const state = await mockApi(page, false, false, inventory, true);
+  await page.goto('/assets/');
+  await page.getByRole('checkbox', {name: 'Select all visible hosts'}).check();
+  const open = page.getByRole('button', {name: 'Heartbeat settings', exact: true});
+  await expect(open).toBeDisabled();
+  await expect(page.getByText('Select at most 64 hosts.')).toBeVisible();
+  await page.getByRole('checkbox', {name: 'Select worker-0', exact: true}).uncheck();
+  await open.click();
+  const editor = page.getByRole('dialog', {name: 'Heartbeat settings', exact: true});
+  await expect(editor.getByRole('listitem')).toHaveCount(64);
+  await editor.getByRole('combobox', {name: 'Desktop notifications'}).selectOption('off');
+  await editor.getByRole('button', {name: 'Apply to 64 hosts'}).click();
+  await expect(editor).toHaveCount(0);
+  const writes = state.requests.filter(request => request.method !== 'GET');
+  expect(writes.map(pathOf)).toEqual(['/api/v1/heartbeat/policies']);
+  const batch = JSON.parse(writes[0].body!);
+  expect(batch.changes).toEqual({desktop_enabled: false});
+  expect(batch.host_ids.sort()).toEqual(inventory.slice(1).map(item => item.id).sort());
+  assertClean(state);
+});
+
+test('host notifications override defaults and conflicting edits refresh without replay', async ({page}) => {
+  const state = await mockApi(page, false, false, hosts, true);
+  await page.goto('/assets/');
+  await page.getByRole('checkbox', {name: 'Select stage-api-01', exact: true}).check();
+  const open = page.getByRole('button', {name: 'Heartbeat settings', exact: true});
+  const editor = page.getByRole('dialog', {name: 'Heartbeat settings', exact: true});
+  const toggle = editor.getByRole('combobox', {name: 'Offline and recovery alerts'});
+  const save = editor.getByRole('button', {name: 'Save changes'});
+  await open.click();
+  await toggle.selectOption('on');
+  state.setHostPolicy(hosts[1].id, {interval: 17});
+  await save.click();
+  await expect(editor).toContainText('Close and reopen');
+  await expect(save).toBeDisabled();
+  await editor.getByRole('button', {name: 'Cancel'}).click();
+  await open.click();
+  await expect(editor.getByLabel('Interval (seconds)')).toHaveValue('17');
+  await toggle.selectOption('on');
+  await save.click();
+  await expect(editor).toHaveCount(0);
+  state.sendAlert('offline');
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  const notice = page.locator('.heartbeat-notice');
+  await expect(notice).toContainText('stage-api-01 · Offline');
+  await open.click();
+  await toggle.selectOption('off');
+  await save.click();
+  await expect(editor).toHaveCount(0);
+  await expect(notice).toHaveCount(0);
+  const writes = state.requests.filter(request => request.method !== 'GET');
+  expect(writes.map(pathOf)).toEqual(Array(3).fill('/api/v1/heartbeat/policies'));
+  expect(writes.map(request => JSON.parse(request.body!).policy_cursor)).toEqual(['0', '1', '2']);
+  assertClean(state);
+});
+
 for (const width of [1440, 390]) {
+test(`per-host heartbeat settings support partial batch updates and reset at ${width}px`, async ({page}, info) => {
+  const state = await mockApi(page, false, false, hosts, true);
+  await page.setViewportSize({width, height: 840});
+  await page.goto('/assets/#/hosts/stage-api-01');
+  const drawer = page.getByRole('dialog', {name: 'Host details stage-api-01'});
+  const editor = page.getByRole('dialog', {name: 'Heartbeat settings', exact: true});
+  await drawer.getByRole('button', {name: 'Heartbeat settings'}).click();
+  await editor.getByRole('combobox', {name: 'Heartbeat interval', exact: true}).selectOption('custom');
+  await editor.getByLabel('Interval (seconds)').fill('4');
+  await expect(editor.getByRole('button', {name: 'Save changes'})).toBeDisabled();
+  await editor.getByLabel('Interval (seconds)').fill('12');
+  await editor.getByRole('combobox', {name: 'Offline and recovery alerts'}).selectOption('on');
+  await editor.getByRole('combobox', {name: 'Desktop notifications'}).selectOption('off');
+  await editor.getByRole('button', {name: 'Save changes'}).click();
+  await expect(editor).toHaveCount(0);
+  await expect(drawer).toContainText('Every 12s · 3 failures · Web alerts');
+  await page.goto('/assets/#/hosts');
+  for (const name of ['prod-web-01', 'stage-api-01']) {
+    await page.getByRole('checkbox', {name: `Select ${name}`, exact: true}).check();
+  }
+  await page.getByRole('button', {name: 'Heartbeat settings', exact: true}).click();
+  await expect(editor.getByRole('combobox', {name: 'Heartbeat interval', exact: true})).toHaveValue('keep');
+  await editor.getByRole('combobox', {name: 'Failure threshold', exact: true}).selectOption('custom');
+  await editor.getByLabel('Consecutive failures').fill('2');
+  await expect(editor.getByRole('listitem').filter({hasText: 'stage-api-01'})).toContainText('Every 12s · 2 failures · Web alerts');
+  await expect(editor.getByRole('listitem').filter({hasText: 'prod-web-01'})).toContainText('Service interval · 2 failures · Alerts off');
+  await assertNoPageOverflow(page);
+  await page.screenshot({path: info.outputPath(`heartbeat-bulk-${width}.png`)});
+  await editor.getByRole('button', {name: 'Apply to 2 hosts'}).click();
+  await expect(editor).toHaveCount(0);
+  await page.goForward();
+  await expect(editor).toBeVisible();
+  await expect(editor.getByRole('button', {name: 'Apply to 2 hosts'})).toBeDisabled();
+  await page.goBack();
+  await expect(editor).toHaveCount(0);
+  await page.goto('/assets/#/hosts/stage-api-01');
+  await drawer.getByRole('button', {name: 'Heartbeat settings'}).click();
+  await expect(editor.getByLabel('Consecutive failures')).toHaveValue('2');
+  await expect(editor.getByLabel('Interval (seconds)')).toHaveValue('12');
+  await page.screenshot({path: info.outputPath(`heartbeat-single-${width}.png`)});
+  await editor.getByRole('button', {name: 'Reset to defaults'}).click();
+  await editor.getByRole('button', {name: 'Save changes'}).click();
+  await expect(drawer).toContainText('Service interval · 3 failures · Alerts off');
+  const writes = state.requests.filter(request => request.method !== 'GET');
+  expect(writes.map(pathOf)).toEqual(Array(3).fill('/api/v1/heartbeat/policies'));
+  expect(JSON.parse(writes[1].body!)).toEqual({host_ids: [hosts[0].id, hosts[1].id], changes: {failure_threshold: 2}, policy_cursor: '1'});
+  expect(Object.values(JSON.parse(writes[2].body!).changes)).toEqual([null, null, null, null]);
+  assertClean(state);
+});
+
+test(`alerts persist, notify once per transition and never replay on reload at ${width}px`, async ({page}, info) => {
+  const state = await mockApi(page, false, false, hosts, true);
+  await page.setViewportSize({width, height: 800});
+  await page.goto('/assets/');
+  const open = page.getByRole('button', {name: /Heartbeat · Off/});
+  const dialog = page.getByRole('dialog', {name: 'Background heartbeat'});
+  const showAlerts = async () => {
+    await open.click();
+    await dialog.getByRole('button', {name: /^Alerts/}).click();
+  };
+  await showAlerts();
+  const enabled = dialog.getByRole('switch', {name: 'Offline and recovery alerts'});
+  const desktop = dialog.getByRole('switch', {name: 'Desktop notifications'});
+  const threshold = dialog.getByLabel('Consecutive failures');
+  await expect(enabled).not.toBeChecked();
+  await expect(desktop).toBeDisabled();
+  await expect(threshold).toHaveValue('3');
+  await threshold.fill('0');
+  await expect(dialog.getByRole('button', {name: 'Apply'})).toBeDisabled();
+  await expect(dialog.getByRole('alert')).toContainText('1 to 30');
+  await threshold.fill('2');
+  await dialog.getByRole('button', {name: 'Apply'}).click();
+  await expect(dialog.getByRole('button', {name: 'Apply'})).toBeDisabled();
+  await enabled.click();
+  await expect(enabled).toBeChecked();
+  await desktop.click();
+  await expect(desktop).toBeChecked();
+  await page.goBack();
+  await expect(dialog).toHaveCount(0);
+  const poll = async () => {
+    const result = page.waitForResponse(r => new URL(r.url()).pathname === '/api/v1/heartbeat');
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await result;
+  };
+  state.sendAlert('offline');
+  await poll();
+  const notice = page.locator('.heartbeat-notice');
+  await expect(notice).toContainText('stage-api-01 · Offline');
+  await expect(notice).toContainText('2 consecutive checks');
+  await assertNoPageOverflow(page);
+  await page.screenshot({path: info.outputPath(`offline-${width}.png`)});
+  await notice.getByRole('button').click();
+  await poll();
+  await expect(notice).toHaveCount(0);
+  await expect(open).toContainText('1 offline');
+  state.sendAlert('recovered');
+  await poll();
+  await expect(notice).toContainText('stage-api-01 · Back online');
+  await page.reload();
+  await showAlerts();
+  await expect(notice).toHaveCount(0);
+  await expect(threshold).toHaveValue('2');
+  await expect(desktop).toBeChecked();
+  await expect(dialog.getByRole('listitem')).toHaveCount(2);
+  await expect(dialog.getByRole('listitem').first()).toContainText('Back online');
+  await assertNoPageOverflow(page);
+  await page.screenshot({path: info.outputPath(`alert-settings-${width}.png`)});
+  await enabled.click();
+  await expect(desktop).not.toBeChecked();
+  const writes = state.requests.filter(request => request.method !== 'GET');
+  expect(writes.map(pathOf)).toEqual(Array(4).fill('/api/v1/heartbeat/alerts'));
+  expect(JSON.parse(writes[3].body!)).toEqual({enabled: false, failure_threshold: 2, desktop_enabled: false});
+  assertClean(state);
+});
+
+test(`login switch saves a selection independently of start and stop at ${width}px`, async ({page}, info) => {
+  const state = await mockApi(page, false, false, hosts, true);
+  await page.setViewportSize({width, height: 800});
+  await page.goto('/assets/');
+  await page.getByRole('checkbox', {name: 'Select stage-api-01', exact: true}).check();
+  expect(state.requests.some(request => pathOf(request).endsWith('/autostart'))).toBe(false);
+  await page.getByRole('button', {name: 'Heartbeat · Off'}).click();
+  const dialog = page.getByRole('dialog', {name: 'Background heartbeat'});
+  const toggle = dialog.getByRole('switch', {name: 'Start at login'});
+  await expect(toggle).not.toBeChecked();
+  await dialog.getByLabel('Interval (seconds)').fill('15');
+  await dialog.getByLabel('Timeout (seconds)').fill('18');
+  await toggle.click();
+  await expect(dialog.getByRole('alert')).toContainText('Timeout must fit');
+  await expect(toggle).not.toBeChecked();
+  await dialog.getByLabel('Timeout (seconds)').fill('4');
+  await toggle.press('Space');
+  await expect(toggle).toBeChecked();
+  await expect(dialog.getByRole('alert')).toHaveCount(0);
+  await expect(dialog.getByRole('button', {name: 'Start heartbeat'})).toBeEnabled();
+  await page.goBack();
+  await expect(dialog).toHaveCount(0);
+  await page.goForward();
+  await expect(toggle).toBeChecked();
+  await expect(dialog.locator('.heartbeat-login')).toContainText('Every 15s');
+  await expect(dialog.locator('.heartbeat-login')).toContainText('stage-api-01');
+  await assertNoPageOverflow(page);
+  await page.screenshot({path: info.outputPath(`login-switch-${width}.png`)});
+  await toggle.click();
+  await expect(toggle).not.toBeChecked();
+  const writes = state.requests.filter(request => request.method !== 'GET');
+  expect(writes.map(pathOf)).toEqual(Array(3).fill('/api/v1/heartbeat/autostart'));
+  expect(JSON.parse(writes[1].body!)).toEqual({enabled: true, identifiers: [hosts[1].id], interval: 15, timeout: 4});
+  expect(JSON.parse(writes[2].body!)).toEqual({enabled: false});
+  assertClean(state);
+});
+
+test(`heartbeat updates one row without reloading hosts or replaying controls at ${width}px`, async ({page}, info) => {
+  const state = await mockApi(page, false, false, hosts, true);
+  await page.setViewportSize({width, height: 900});
+  await page.goto('/assets/');
+  await page.getByRole('checkbox', {name: 'Select stage-api-01', exact: true}).check();
+  await page.getByRole('button', {name: 'Heartbeat · Off'}).click();
+  const dialog = page.getByRole('dialog', {name: 'Background heartbeat'});
+  await expect(dialog).toContainText('Selected hosts (1)');
+  await expect(dialog).toContainText('stage-api-01');
+  await dialog.getByLabel('Interval (seconds)').fill('10');
+  await assertNoPageOverflow(page);
+  await page.screenshot({path: info.outputPath(`heartbeat-start-${width}.png`)});
+  expect(state.requests.filter(request => request.method !== 'GET')).toEqual([]);
+  await dialog.getByRole('button', {name: 'Start heartbeat'}).click();
+  await expect(dialog).toContainText('Checking every 10 seconds');
+  await page.goBack();
+  await expect(dialog).toHaveCount(0);
+  const row = page.getByRole('row').filter({has: page.getByRole('button', {name: 'stage-api-01', exact: true})});
+  await expect(row).toContainText('Online · 8 ms');
+  await expect(row.locator('time')).toHaveText(/\d\d:\d\d:\d\d/);
+  await assertNoPageOverflow(page);
+  await page.screenshot({path: info.outputPath(`heartbeat-live-${width}.png`)});
+  await page.goForward();
+  await dialog.getByRole('button', {name: 'Stop heartbeat'}).click();
+  await expect(dialog.getByRole('button', {name: 'Start heartbeat'})).toBeVisible();
+  const writes = state.requests.filter(request => request.method !== 'GET');
+  expect(writes.map(pathOf)).toEqual(['/api/v1/heartbeat/start', '/api/v1/heartbeat/stop']);
+  expect(JSON.parse(writes[0].body!)).toEqual({identifiers: [hosts[1].id], interval: 10, timeout: 5});
+  expect(state.requests.filter(request => pathOf(request) === '/api/v1/hosts')).toHaveLength(1);
+  assertClean(state);
+});
+
+test(`a failed check offers a local choice and explicit default changes at ${width}px`, async ({page}, info) => {
+  const state = await mockApi(page);
+  await page.setViewportSize({width, height: 900});
+  await page.goto('/assets/');
+  await page.getByRole('button', {name: 'Run check stage-api-01'}).click();
+  await page.getByRole('combobox', {name: 'Choose another host'}).selectOption(hosts[0].id);
+  const dialog = page.getByRole('dialog', {name: 'Host details prod-web-01'});
+  await expect(dialog.getByText('Last heartbeat', {exact: true})).toBeVisible();
+  expect(state.requests.filter(request => request.method !== 'GET').map(pathOf)).toEqual(['/api/v1/hosts/host-two/test']);
+  await dialog.getByRole('button', {name: 'Set as default'}).click();
+  await expect(dialog.getByText('Default execution host')).toBeVisible();
+  await assertNoPageOverflow(page);
+  await page.screenshot({path: info.outputPath(`execution-default-${width}.png`)});
+  await page.goBack();
+  await expect(dialog).toHaveCount(0);
+  await page.getByRole('combobox', {name: 'Filter by status'}).selectOption('default');
+  await expect(page.locator('.host-row')).toHaveCount(1);
+  await expect(page.locator('.host-row')).toContainText('prod-web-01');
+  await page.goForward();
+  await dialog.getByRole('button', {name: 'Clear default'}).click();
+  await expect(dialog.getByRole('button', {name: 'Set as default'})).toBeVisible();
+  expect(state.requests.filter(request => request.method !== 'GET').map(request => request.method)).toEqual(['POST','PUT','PUT']);
+  assertClean(state);
+});
+
 test(`details hidden at ${width}px preserves Paper lanes and masks rather than removing metadata`, async ({page}, info) => {
   const state = await mockApi(page);
   await page.setViewportSize({width, height: 900});
@@ -387,6 +836,109 @@ test('unbound credentials can be tested and timeout checkpoints stay unconfirmed
   assertClean(state);
 });
 
+for (const width of [390, 1440]) test(`keyboard tasks, scoped actions and filters at ${width}px`, async ({page}, info) => {
+  await page.setViewportSize({width, height: 920});
+  const state = await mockApi(page);
+  await page.goto('/assets/#/hosts');
+  const press = async (control: Locator) => {await control.focus(); await page.keyboard.press('Enter');};
+  const button = (name: string) => page.getByRole('button', {name, exact: true});
+  const tableFits = async (selector: string) => {
+    await assertNoPageOverflow(page);
+    const area = page.locator(selector).first();
+    await expect(area).toBeVisible();
+    expect(await area.evaluate(node => node.scrollWidth - node.clientWidth), selector).toBeLessThanOrEqual(2);
+  };
+  await press(button('Add host'));
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByLabel('Alias', {exact: true})).toBeFocused();
+  await page.keyboard.type('dev-worker');
+  await page.keyboard.press('Tab');
+  await page.keyboard.type('worker.example.invalid');
+  await page.keyboard.press('Tab');
+  await page.keyboard.type('dev');
+  await press(button('Save host'));
+  await expect(dialog).toHaveCount(0);
+  await expect(button('dev-worker')).toBeVisible();
+  await tableFits('.host-table-region');
+  for (const item of hosts.slice(0, 2)) {
+    const box = page.getByRole('checkbox', {name: 'Select ' + item.alias, exact: true});
+    await box.focus();
+    await page.keyboard.press('Space');
+  }
+  await press(button('Edit tags'));
+  await dialog.getByLabel('Tags · comma separated').focus();
+  await page.keyboard.type('compute, lab');
+  await expect(dialog.getByRole('listitem')).toHaveCount(2);
+  await press(button('Replace tags'));
+  await expect(dialog.getByRole('status')).toContainText('2 changed');
+  await press(button('Done'));
+  await expect(dialog).toHaveCount(0);
+  await press(button('Clear selection'));
+  await page.keyboard.press('f');
+  await expect(page.getByRole('button', {name: /^All 4/})).toBeFocused();
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Enter');
+  await press(page.locator('.saved-filters summary'));
+  await press(button('Save filter'));
+  await expect(button('Saved')).toBeDisabled();
+  await press(page.locator('.saved-filters summary'));
+  await press(button('More actions for prod-web-01'));
+  await press(button('Connect…'));
+  await expect(dialog).toContainText('hoploom connect prod-web-01');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await press(button('More actions for prod-web-01'));
+  await press(button('Run command…'));
+  await expect(dialog).toContainText('hoploom exec prod-web-01 -- uptime');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await press(button('prod-web-01'));
+  await press(dialog.getByRole('link', {name: 'Tunnels'}));
+  await expect(page.getByText('port-prod-web-01')).toBeVisible();
+  await expect(page.getByText('port-stage-api-01')).toHaveCount(0);
+  await tableFits('.ports-table');
+  await page.goBack();
+  await press(dialog.getByRole('link', {name: 'Audit'}));
+  await page.getByLabel('Filter by result').focus();
+  await page.keyboard.press('f');
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('cell', {name: 'timeout'})).toBeVisible();
+  await expect(page.getByLabel('Filter by result')).toHaveValue('failed');
+  await tableFits('.audit-table');
+  await page.screenshot({path: info.outputPath(`audit-${width}.png`)});
+  await page.goBack();
+  expect(state.requests.filter(r => r.method !== 'GET').map(pathOf)).toEqual(['/api/v1/hosts', '/api/v1/hosts/tags']);
+  await press(dialog.getByRole('button', {name: 'Browse files'}));
+  await expect(button('Download README.md')).toBeEnabled();
+  await tableFits('.files-table-wrap');
+  const row = button('Download README.md').locator('xpath=ancestor::tr');
+  expect(await row.locator('.files-name strong').evaluate(node => node.clientWidth >= node.scrollWidth)).toBe(true);
+  expect(await button('Download README.md').evaluate(node => node.getBoundingClientRect().right <= node.closest('td')!.getBoundingClientRect().right)).toBe(true);
+  await page.screenshot({path: info.outputPath(`files-${width}.png`)});
+  const download = page.waitForEvent('download');
+  await press(button('Download README.md'));
+  expect((await download).suggestedFilename()).toBe('README.md');
+  assertClean(state);
+});
+
+test('a slow check can be canceled locally without replay', async ({page}) => {
+  const state = await mockApi(page);
+  let attempts = 0;
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => {release = resolve;});
+  await page.route('**/hosts/*/test', async route => {attempts++; await pending; await route.abort().catch(() => {});});
+  await page.goto('/assets/#/hosts');
+  try {
+    await page.getByRole('button', {name: 'Run check prod-web-01'}).click();
+    await expect.poll(() => attempts).toBe(1);
+    await page.getByRole('button', {name: 'Cancel check'}).click();
+    await expect(page.getByText(/Canceled locally/)).toBeVisible({timeout: 2000});
+    await expect(page.getByRole('button', {name: 'Run check prod-web-01'})).toBeEnabled();
+    expect(attempts).toBe(1);
+  } finally {release();}
+  assertClean(state);
+});
+
 async function assertNoPageOverflow(page: Page) {
   const bounds = await page.evaluate(() => ({width: innerWidth, scrollWidth: document.documentElement.scrollWidth,
     overflowing: [...document.querySelectorAll<HTMLElement>('main,header,section,aside,form,.modal')]
@@ -413,10 +965,19 @@ async function closeWithEscape(page: Page, dialog: Locator, launcher: Locator) {
 
 for (const width of [1440, 1024, 820, 640]) {
 test(`all six views at ${width}px use the v1 contract and local host details stay read-only`, async ({page}, info) => {
-  const state = await mockApi(page);
+  const recent = new Date(Date.now() - 60_000).toISOString();
+  const examples = [
+    {...hosts[0], notes: 'Primary web server', last_test_at: recent, last_success_at: recent},
+    {...hosts[1], notes: 'API release checks via the jump host'},
+    {...hosts[2], notes: 'Build runner', last_test_at: recent, last_success_at: recent, last_test_latency_ms: 18},
+    {...host('gpu-worker-01', 'worker'), notes: 'Model training'},
+    {...host('prod-web-02', 'web-two'), notes: 'Secondary web server', last_test_at: recent, last_success_at: recent},
+  ];
+  const state = await mockApi(page, false, false, examples, true);
   await page.setViewportSize({width, height: 900});
   await page.goto('/assets/');
   await expect(page.getByRole('heading', {name: 'Hosts', exact: true})).toBeVisible();
+  await expect(page.getByRole('button', {name: 'Heartbeat · Off'})).toBeVisible();
   await assertNoPageOverflow(page);
   await page.screenshot({path: info.outputPath(`01-hosts-${width}.png`), fullPage: true});
   await page.getByRole('button', {name: 'prod-web-01', exact: true}).hover();
@@ -626,6 +1187,27 @@ test('Files has collapsed and focus layouts without page overflow', async ({page
   assertClean(state);
 });
 
+test('restored and deleted file routes never read another host', async ({page}) => {
+  const state = await mockApi(page);
+  await page.goto('/assets/#/hosts');
+  await page.getByRole('button', {name: 'Browse files prod-web-01', exact: true}).click();
+  await expect(page.getByRole('table', {name: 'Remote files'})).toBeVisible();
+  const listing = () => state.requests.filter(row => pathOf(row).endsWith('/files'));
+  expect(listing()).toHaveLength(1);
+  await expect.poll(() => page.evaluate(() => history.state?.ssmFileVisit)).toBe(true);
+  await nav(page, 'Hosts').click();
+  await expect(page.getByRole('heading', {name: 'Hosts', exact: true})).toBeVisible();
+  await page.goBack();
+  await expect(page.getByText(/History restored this view/)).toBeVisible();
+  expect(listing()).toHaveLength(1);
+  await page.getByRole('button', {name: 'Browse files', exact: true}).click();
+  await expect.poll(() => listing().length).toBe(2);
+  await page.goto('/assets/#/files/deleted-id');
+  await expect(page.getByText(/This file host is unavailable/)).toBeVisible();
+  expect(listing()).toHaveLength(2);
+  assertClean(state);
+});
+
 test('dialog Back and Forward never replay transfers or touch the transfer dock', async ({page}) => {
   const state = await mockApi(page);
   await page.goto('/assets/#/files');
@@ -667,6 +1249,43 @@ test('dialog Back and Forward never replay transfers or touch the transfer dock'
   expect(state.requests.filter(value => pathOf(value).endsWith('/upload'))).toHaveLength(2);
   assertClean(state);
 });
+
+for (const width of [1440, 390]) {
+test(`first connection reviews import, creates an agent identity and checks only on request at ${width}px`, async ({page}, info) => {
+  const state = await mockApi(page, true, false, [host('home', 'imported-home')]);
+  const writes = () => state.requests.filter(item => item.method !== 'GET');
+  await page.setViewportSize({width, height: 800});
+  await page.goto('/assets/');
+  await expect(page.getByText('Import personal hosts')).toBeVisible();
+  await assertNoPageOverflow(page);
+  await page.screenshot({path: info.outputPath(`first-host-${width}.png`)});
+  await page.getByText('Import personal hosts').click();
+  const apply = page.getByRole('button', {name: 'Import hosts', exact: true});
+  await expect(apply).toBeDisabled();
+  await page.getByRole('button', {name: 'Preview', exact: true}).click();
+  await expect(apply).toBeEnabled();
+  await apply.click();
+  await page.getByRole('link', {name: 'Review host'}).click();
+  const drawer = page.getByRole('dialog', {name: 'Host details home'});
+  await drawer.getByRole('button', {name: 'choose a credential'}).click();
+  await page.getByRole('button', {name: 'New credential'}).click();
+  const create = page.getByRole('dialog', {name: 'Add credential', exact: true});
+  await create.getByText('SSH agent', {exact: true}).click();
+  await create.getByLabel('Label', {exact: true}).fill('Local agent');
+  await create.getByRole('button', {name: 'Add credential'}).click();
+  await expect(create).toHaveCount(0);
+  await expect(page.getByRole('combobox', {name: 'Credential', exact: true})).toHaveValue('agent');
+  await page.getByRole('button', {name: 'Save host'}).click();
+  await expect(drawer.getByText('Identity selected.', {exact: false})).toBeVisible();
+  expect(writes().map(pathOf)).toEqual(['/api/v1/import/preview', '/api/v1/import/apply', '/api/v1/credentials', '/api/v1/hosts/imported-home']);
+  expect(JSON.parse(writes()[3].body!)).toEqual({credential_id: 'agent'});
+  await drawer.getByRole('button', {name: 'Run check', exact: true}).click();
+  await expect(drawer).toContainText('Online');
+  expect(writes().filter(r => pathOf(r).endsWith('/test'))).toHaveLength(1);
+  await assertNoPageOverflow(page);
+  assertClean(state);
+});
+}
 
 test('empty workspace shows useful states across every primary page', async ({page}) => {
   const state = await mockApi(page, true);

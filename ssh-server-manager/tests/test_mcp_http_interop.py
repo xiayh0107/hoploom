@@ -207,6 +207,12 @@ def test_the_official_sdk_client_can_drive_the_server(live_server):
                     payload = json.loads(result.content[0].text)
                     assert payload["ok"] is True
                     assert [row["alias"] for row in payload["hosts"]] == ["box"]
+                    host = payload["hosts"][0]
+                    assert host["availability"] == "unknown" and host["last_heartbeat_at"] is None
+                    selected = await session.call_tool("list_hosts", {"selected_id": host["id"]})
+                    assert json.loads(selected.content[0].text)["selected_id"] == host["id"]
+                    inventory = await session.call_tool("list_hosts", {})
+                    assert json.loads(inventory.content[0].text)["selected_id"] is None
                     # The default policy must hold through a real client too.
                     with pytest.raises(Exception):
                         await session.call_tool("run_command", {"host": "box", "command": ["uptime"]})

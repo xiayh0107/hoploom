@@ -7,6 +7,10 @@
 
 [English](README.md) · [文档](docs/) · [安全模型](docs/security.md)
 
+[六个常见任务](docs/agent-tasks.md)包含可运行命令、`--task-json` 示例和故障恢复方式。日常可在主机行的 **More actions** 中查看终端命令，按主机检查隧道和审计记录。勾选多台主机并选择 **Edit tags**，逐台核对后一次保存。
+
+**第一次使用**　[安装](docs/installation.md)后运行 `hoploom doctor` 检查本机，再打开 `hoploom ui`。在 **Hosts** 可[按场景选择](docs/scenarios.md)导入个人主机、添加 GPU 节点或通过跳板机连接生产环境。先核对主机和凭据，再点击 **Run check**。详见[首次连接](docs/quickstart.md)。
+
 > 🤖 **在用 AI 智能体？** 一句话即可把 skill 部署到本机所有智能体——依赖安装、目录链接、健康体检一步到位。见[智能体部署指南](docs/ai-agents.md)。
 
 ---
@@ -57,6 +61,101 @@ cd hoploom/ssh-server-manager
 ```
 
 想用图形界面？`./scripts/hoploom ui` 会用一次性令牌 URL 在浏览器中打开本地管理界面。
+
+## 多设备执行环境
+
+每个已登记的 SSH 主机档案都是一个执行环境。打开 **Hosts** 或运行 `env list`，可以查看所有环境、默认标记、连接状态和最后心跳。读取清单和切换环境都在本机完成。
+
+假设已登记 `web1` 和 `gpu01`，可以把 `web1` 设成本机默认主机，再让当前对话使用 `gpu01`。
+
+```bash
+./scripts/hoploom env list --json
+./scripts/hoploom env default web1
+./scripts/hoploom env use gpu01 --session build-42
+./scripts/hoploom env current --session build-42
+./scripts/hoploom server test --session build-42 --json
+```
+
+只有最后一行会连接主机。使用 Hoploom Skill 时，也可以直接说“这次对话切到 gpu01”。Agent 会记住本次对话的选择，其他对话仍可使用各自的主机。连接失败后可以改选宿主机，Hoploom 不会自动重试或重放命令。
+
+- **状态与心跳**　心跳记录最近一次成功连接的时间。失败会保留上次心跳，超过 5 分钟未更新的状态会标为过期。认证或主机密钥校验失败会单独标记，不能据此判断主机离线。
+- **恢复默认**　`env reset --session build-42` 清除该对话的选择。`env default --clear` 清除本机默认值。执行时用主机别名、`--session build-42` 或 `--default` 指定目标。
+- **移除失效环境**　以已退役的 `web-old` 为例，在主机详情中选择 **Remove host…**，或运行 `./scripts/hoploom env remove web-old` 并确认。此操作会关闭该主机的转发，移除本机档案、关联配置和指向它的选择，保留凭据和远端主机。仍被用作跳板的主机受删除保护。
+
+### 常驻心跳服务
+
+在 **Hosts → Heartbeat · Off** 中选择 **Start heartbeat**，后台服务就会定时检查当前及后续新增的主机。只想监测部分环境时，先勾选对应行再启动。网页每 2 秒读取一次本机状态变化，显示在线状态、延迟和精确到秒的最近心跳。关闭网页后，服务继续工作。
+
+```bash
+./scripts/hoploom heartbeat start                       # 监测全部环境
+./scripts/hoploom heartbeat status --json              # 查看最近一批到期主机的检查统计
+./scripts/hoploom env list                             # 查看各环境的状态和最后心跳
+./scripts/hoploom heartbeat stop                        # 停止监测，保留历史状态
+./scripts/hoploom heartbeat start --host gpu01 --host web1 --interval 15
+```
+
+服务默认关闭。启动后立即检查所选主机，之后各主机按自己的间隔检查，默认间隔 30 秒、超时 5 秒，最多同时检查 4 台。检查使用已配置的 SSH 登录方式，严格验证主机密钥，只运行固定的 `true` 命令。大清单或慢连接可能延后下次检查。
+
+认证失败或主机密钥不受信时暂停该主机，避免重复登录。核实并修复后，在 **Hosts** 点击 **Run check**，或执行 `./scripts/hoploom server test gpu01`。成功后下一轮自动恢复。
+
+#### 开机自启
+
+打开 **Hosts → Heartbeat → Start at login**，下次开机并登录当前用户后即自动监测，无需打开网页。此开关默认关闭。服务运行时，开关保存当前监测范围和频率。服务停止时，开关保存弹窗中的配置。只监测部分主机时，请先勾选对应行，未勾选时会包含所有现有和未来新增的主机。
+
+```bash
+./scripts/hoploom heartbeat autostart enable --host gpu01 --interval 15
+./scripts/hoploom heartbeat autostart status --json
+./scripts/hoploom heartbeat autostart disable
+```
+
+macOS 使用 LaunchAgent，Linux 使用 systemd 用户服务，未运行 systemd 的 Linux 桌面使用 XDG 自启动项，Windows 使用当前用户的 Run 注册表项。无需管理员权限。开关只影响后续登录。要立即停止并取消自启，请同时点击 **Stop heartbeat** 并关闭 **Start at login**。
+
+#### 离线告警与恢复通知
+
+打开 **Hosts → Heartbeat → Alerts**，启用 **Offline & recovery alerts**。在 **Consecutive failures** 填写 1～30 的整数，点击 **Apply**。默认值为 3 次。这里设置清单默认值，各主机独立计数，修改后无需重启。尚未启动心跳时，在 **Hosts** 勾选要监测的主机，再到 **Heartbeat → Monitoring** 启动。
+
+连续发生超时、DNS 解析失败、连接被拒或网络不可达时，达到阈值只告警一次。之后第一次成功的心跳或手动 SSH 检查会发出恢复通知。认证或主机密钥校验失败会暂停该主机检查，不计入离线次数。
+
+告警和桌面通知均默认关闭。开启 **Desktop notifications** 后，心跳服务运行期间关闭网页也能收到系统提醒。通知中包含主机别名，显示效果取决于本机通知权限。Linux 桌面需要 `notify-send`。网页会保留最近 50 条告警和恢复记录，刷新页面不会重复提醒。关闭默认告警时，跟随该设置的主机会清空计数和未恢复状态，历史记录仍保留。单独开启告警的主机继续通知。
+
+```bash
+# 开启网页提醒
+./scripts/hoploom heartbeat alerts enable --failures 3
+# 同时开启桌面通知
+./scripts/hoploom heartbeat alerts enable --failures 3 --desktop
+# 查看配置、未恢复主机和最近记录
+./scripts/hoploom heartbeat alerts status --json
+# 关闭默认告警，心跳继续
+./scripts/hoploom heartbeat alerts disable
+```
+
+#### 单台与批量心跳配置
+
+在 **Hosts** 打开某台主机的 **Connection → Heartbeat settings**，或勾选最多 64 台主机后点击工具栏的 **Heartbeat settings**。每台可分别设置心跳间隔（5～240 秒）、连续失败阈值（1～30 次）、离线与恢复告警、桌面通知。桌面通知只在该主机开启告警时生效。
+
+例如，想把一组主机的阈值改为 2 次，同时保留各自的检查频率和通知方式，可以这样做。
+
+1. 勾选主机，打开 **Heartbeat settings**，将 **Failure threshold** 设为 **Custom**，输入 `2`。
+2. 其他项保留 **Keep current**。在 **After saving** 逐台核对生效值，点击 **Apply to … hosts**。
+3. 以后需要跟随默认值时，将相应字段设为 **Default**。要一次恢复四项，点击 **Reset to defaults**，核对后保存。
+
+保存不会启动服务或扩大监测范围。运行中的服务会按上次检查时间重新安排下一次检查，登录自启也沿用这些设置。批量保存时，若主机已被删除或另一窗口改了主机心跳设置，整批都不会写入。重新打开后可查看最新值。
+
+```bash
+# 查看单台主机的独立设置和生效值
+./scripts/hoploom heartbeat policy --host gpu01 --json
+# gpu01 每 10 秒检查，开启网页告警，关闭桌面通知
+./scripts/hoploom heartbeat policy --host gpu01 --interval 10 \
+  --alerts on --desktop off
+# 只改两台主机的阈值
+./scripts/hoploom heartbeat policy --host gpu01 --host web1 --failures 2
+# 仅让 gpu01 的间隔重新跟随服务
+./scripts/hoploom heartbeat policy --host gpu01 --interval default
+```
+
+本版首次打开本机数据库时会自动升级到 SQLite 结构版本 10。若 CLI、网页或插件共用同一份清单，请一并升级，旧版客户端无法打开升级后的数据库。
+
+更多示例见 [执行环境命令](docs/cli.md#execution-environments)、[心跳参数](docs/cli.md#background-heartbeats) 和 [告警设置](docs/cli.md#offline-and-recovery-alerts)。
 
 ## 功能
 

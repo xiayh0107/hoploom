@@ -2,6 +2,20 @@ import type {Host} from '../types';
 
 export type HostRow = {host: Host; label: string; child: boolean; parent: boolean; last: boolean; groupStart: boolean; groupSize: number};
 
+export const availabilityLabels: Record<Host['availability'], string> = {
+  online: 'Online', unreachable: 'Unreachable', failed: 'Check failed', stale: 'Stale', unknown: 'Not checked yet',
+};
+
+export function hostCount(count: number) {
+  return `${count} host${count === 1 ? '' : 's'}`;
+}
+
+export function hostTone(host: Host) {
+  if (host.availability === 'online') return 'ok';
+  if (host.availability === 'unreachable' || host.availability === 'failed') return 'failed';
+  return '';
+}
+
 export function visibleHostText(host: Host, details: boolean) {
   return [host.alias, ...host.tags, ...(details ? [host.hostname, host.username, host.notes, host.credential_label || ''] : [])].join(' ').toLocaleLowerCase();
 }
@@ -10,21 +24,25 @@ export function visibleHostText(host: Host, details: boolean) {
 export function indexHosts(hosts: Host[], details: boolean) {
   const byId = new Map<string, Host>(), byAlias = new Map<string, Host>(), text = new Map<string, string>();
   const tags = new Map<string, number>(), blocked = new Map<string, string>();
-  let untagged = 0, reachable = 0, failing = 0, unchecked = 0;
+  let untagged = 0, online = 0, failing = 0, stale = 0, unchecked = 0;
   for (const host of hosts) {
     byId.set(host.id, host); byAlias.set(host.alias, host); text.set(host.id, visibleHostText(host, details));
     if (!host.tags.length) untagged++;
     for (const tag of host.tags) tags.set(tag, (tags.get(tag) || 0) + 1);
   }
   for (const host of hosts) {
-    const down = host.proxy_jumps.find(alias => byAlias.get(alias)?.last_test_status === 'failed');
+    const down = host.proxy_jumps.find(alias => {
+      const jump = byAlias.get(alias);
+      return jump && hostTone(jump) === 'failed' && (jump.last_test_at || '') > (host.last_test_at || '');
+    });
     if (down) {blocked.set(host.id, down); continue;}
-    if (host.last_test_status === 'ok') reachable++;
-    if (host.last_test_status === 'failed') failing++;
-    if (!host.last_test_at) unchecked++;
+    if (host.availability === 'online') online++;
+    else if (host.availability === 'stale') stale++;
+    else if (hostTone(host) === 'failed') failing++;
+    else unchecked++;
   }
   const scopes = [...tags].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([name, count]) => ({name, count}));
-  const summary = `${hosts.length} hosts · ${reachable} reachable · ${failing} failing${blocked.size ? ` · ${blocked.size} blocked by a jump host` : ''} · ${unchecked} never checked`;
+  const summary = `${hostCount(hosts.length)} · ${online} online · ${failing} failing${blocked.size ? ` · ${blocked.size} blocked by a jump host` : ''} · ${stale} stale · ${unchecked} unchecked`;
   return {byId, byAlias, text, blocked, scopes, untagged, summary};
 }
 

@@ -16,7 +16,7 @@ from typing import Callable
 from .operations import OperationContext
 from .paths import runtime_dir
 
-_PREFIX = b"# Hoploom request-owned process policy\nHost *\n  ControlMaster no\n  ControlPersist no\n  ControlPath none\n  ForkAfterAuthentication no\n\n"
+OWNED_PREFIX = b"# Hoploom request-owned process policy\nHost *\n  ControlMaster no\n  ControlPersist no\n  ControlPath none\n  ForkAfterAuthentication no\n\n"
 
 
 @dataclass
@@ -40,7 +40,7 @@ class RequestConfigs:
             path = Path(filename)
             try:
                 with os.fdopen(descriptor, "wb") as handle:
-                    handle.write(_PREFIX)
+                    handle.write(OWNED_PREFIX)
                     handle.write(source.read_bytes())
                 if os.name != "nt":
                     path.chmod(0o600)

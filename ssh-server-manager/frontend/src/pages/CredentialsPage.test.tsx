@@ -235,6 +235,9 @@ it('removes a revealed secret after fifteen seconds without renewing the grant',
   render(<CredentialsPage {...props()}/>);fireEvent.click(screen.getByRole('button',{name:'Reveal'}));const dialog=screen.getByRole('dialog');fireEvent.change(within(dialog).getByLabelText('Master password'),{target:{value:'synthetic-master'}});
   await act(async()=>{fireEvent.click(within(dialog).getByRole('button',{name:'Authenticate and reveal'}));});
   expect(screen.getByText('synthetic-expiring-value')).toBeTruthy();
+  const exposed = [location.href, JSON.stringify(history.state), JSON.stringify(localStorage),
+    JSON.stringify(sessionStorage), ...mocked.mock.calls.map(([path]) => path)];
+  expect(exposed.some(value => /synthetic-expiring-value|synthetic-master/.test(value))).toBe(false);
   await act(async()=>vi.advanceTimersByTime(15_001));
   expect(screen.queryByText('synthetic-expiring-value')).toBeNull();expect(mocked.mock.calls.filter(([path])=>path.endsWith('/reveal'))).toHaveLength(1);
 });

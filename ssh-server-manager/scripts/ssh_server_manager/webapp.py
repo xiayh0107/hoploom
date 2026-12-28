@@ -431,7 +431,7 @@ def create_app(database: Database, *, launch_token: str, port: int, launch_url_f
 
     @app.delete("/api/servers/{identifier}")
     async def remove_server(identifier: str, _session=Depends(csrf_session)):
-        result = services.hosts.delete(identifier)
+        result = services.hosts.delete(identifier, actor="web")
         return result
 
     @app.put("/api/servers/{identifier}/skills")

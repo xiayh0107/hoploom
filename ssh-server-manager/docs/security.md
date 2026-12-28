@@ -114,6 +114,28 @@ What `rotate` guarantees:
 - Each check is appended to the audit log as `password_rotate` with the host,
   the credential label and the outcome — never a value.
 
+## Recover a connection
+
+Before an operation, check the host alias, route, account and credential
+label. The UI should name the affected records, say when it contacts the
+host and show whether a change committed. Keep output and secrets out of
+feedback forms. Use [Audit](web-ui.md#activity-and-recovery) to check
+recorded actions. It covers privileged events and explicit connection
+checks. It is local, can rotate, and does not record every metadata edit,
+background check or file transfer.
+
+| Situation | Next action | How to verify |
+| --- | --- | --- |
+| Wrong saved identity | Check the account and jumps. Select the correct identity in **Edit**. Use **Test credential** only with permission to authenticate. Avoid repeated attempts. | Check the selected host once. Verify the failing hop before changing a shared credential. |
+| Password changed remotely | Run `hoploom credential rotate ALIAS` in a private terminal and follow the hidden prompts. A failed verification leaves the previous value intact. | Verify the login and the local `password_rotate` result. Other users of a shared credential retain their binding. |
+| Reveal or detach | Authenticate for one reveal only in private. Close immediately or wait 15 seconds for clearing. Before detaching, check every affected alias and its fallback identity. | Audit records a decision and label for reveal requests. Review the affected bindings and any pending vault cleanup after deletion. |
+| Import conflict | Preview the trusted config again. Keep existing profiles or rename the conflicting alias. Use replacement only after reviewing all affected rows. | Reopen the saved profile and compare its account and jumps before any login. |
+| Moving devices | Export to a private file with `hoploom export --output inventory.json`. Transfer securely, then preview with `hoploom import inventory.json` on the destination. | After explicit `--apply`, check credential labels, key paths and trusted fingerprints independently. Recreate missing secrets locally. Verify one login before retiring the original. |
+| Delete a host or close a forward | Check dependencies, saved paths, default selection and running clients. Use `hoploom tunnel close NAME --preview --json` first. | Confirm the affected profile and active port. Closing interrupts clients. Verify with `hoploom tunnel status --json`. Host removal leaves the remote system and separate credentials intact. |
+
+See [host-key handling](#host-keys) for unfamiliar or changed fingerprints.
+Never disable verification or erase trust records to get past a failed check.
+
 ## Host-bound skill routing
 
 Host-skill bindings are local routing metadata, not a capability or policy

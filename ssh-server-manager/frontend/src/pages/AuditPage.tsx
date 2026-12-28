@@ -1,6 +1,7 @@
 import {useMemo, useState} from 'react';
+import {SnapshotStatus} from '../TaskStatus';
 import {useResource} from '../hooks';
-import type {AuditEvent, AuditLog} from '../types';
+import type {AuditEvent, AuditLog, Host} from '../types';
 import {Badge, Button, EmptyState, ErrorNotice, Icon, PageHeader} from '../ui';
 
 /** Event kinds grouped into the chips the filters use. */
@@ -10,6 +11,8 @@ const GROUPS: {id: string; label: string; chip: string; events: string[]}[] = [
   {id: 'denied', label: 'Refused', chip: 'denied', events: ['reveal_denied']},
   {id: 'tunnel', label: 'Tunnels', chip: 'tunnel', events: ['tunnel_open', 'tunnel_close']},
   {id: 'session', label: 'Sessions', chip: 'session', events: ['connect', 'session_log']},
+  {id: 'checks', label: 'Checks', chip: '', events: ['host_check', 'host_observe']},
+  {id: 'environments', label: 'Environments', chip: '', events: ['environment_selection', 'environment_remove']},
   {id: 'mcp', label: 'Agents', chip: '', events: ['mcp_test']},
 ];
 const RANGES = [['7', 'Last 7 days', 7], ['30', 'Last 30 days', 30], ['all', 'Everything', 0]] as const;
@@ -22,15 +25,17 @@ const RANGES = [['7', 'Last 7 days', 7], ['30', 'Last 30 days', 30], ['all', 'Ev
  * the credential's label, and credentials inside a recorded command are masked by
  * the server before the event is written.
  */
-export default function AuditPage() {
-  const [limit, setLimit] = useState(200), [group, setGroup] = useState('all'), [alias, setAlias] = useState('any'), [query, setQuery] = useState(''), [range, setRange] = useState<string>('7');
+export default function AuditPage({host}: {host?: Host}) {
+  const [outcome, setOutcome] = useState('');
+  const [limit, setLimit] = useState(200), [group, setGroup] = useState('all'), [alias, setAlias] = useState(host?.alias || ''), [query, setQuery] = useState(''), [range, setRange] = useState<string>('7');
   const since = useMemo(() => {
     const days = Number(range);
     if (!days) return null;
     return new Date(Date.now() - days * 86_400_000).toISOString();
   }, [range]);
-  const path = `/audit?limit=${limit}${since ? `&since=${encodeURIComponent(since)}` : ''}`;
-  const {data, error, loading, reload} = useResource<AuditLog>(path);
+  const path = `/audit?limit=${limit}${since ? `&since=${encodeURIComponent(since)}` : ''}` +
+    (host ? '&alias=' + encodeURIComponent(host.alias) : '') + (outcome ? '&outcome=' + outcome : '');
+  const {data, error, loading, reload, at} = useResource<AuditLog>(path);
   const events = data?.events || [];
   const counts = useMemo(() => {
     const tally: Record<string, number> = {};
@@ -41,27 +46,38 @@ export default function AuditPage() {
   const filtered = events.filter(event => {
     const wanted = GROUPS.find(entry => entry.id === group);
     if (wanted && !wanted.events.includes(event.event)) return false;
-    if (alias !== 'any' && event.alias !== alias) return false;
+    if (alias && event.alias !== alias) return false;
+    if (outcome && event.outcome !== outcome) return false;
     const needle = query.toLocaleLowerCase();
     return !needle || `${event.event} ${event.alias || ''} ${event.credential || ''} ${event.command || ''} ${event.tunnel || ''} ${event.actor}`.toLocaleLowerCase().includes(needle);
   });
 
   return <div className="page audit-page">
-    <PageHeader eyebrow="History" title="Audit" description={`${data?.count ?? 0} events in range · every reveal, refusal, command and tunnel this machine recorded · the log notes it rotates itself at 5 MB`}>
+    <PageHeader eyebrow="History" title="Audit" description={`${data?.count ?? 0} local ${data?.count === 1 ? 'event' : 'events'} in range · newest first`}>
       <Button onClick={() => void reload()} disabled={loading}><Icon name="refresh"/>{loading ? 'Refreshing…' : 'Refresh'}</Button>
     </PageHeader>
+    <SnapshotStatus at={at} loading={loading} error={error}/>
     <ErrorNotice error={error}/>
+    <p className="muted">History uses the alias at the time of the event. An unconfirmed request has no recorded result. A reveal records the label only.</p>
 
     <div className="toolbar">
-      <label className="search-box"><Icon name="search"/><input aria-label="Search events" placeholder="Search command, host, or credential" value={query} onChange={event => setQuery(event.target.value)}/></label>
+      <label className="search-box"><Icon name="search"/><input aria-label="Search events" placeholder="Search local events" value={query} onChange={event => setQuery(event.target.value)}/></label>
       <div className="segmented" aria-label="Event kind">
         <Button className={group === 'all' ? 'selected' : ''} aria-pressed={group === 'all'} onClick={() => setGroup('all')}>All <span className="faint">{events.length}</span></Button>
         {GROUPS.filter(entry => counts[entry.id]).map(entry => <Button key={entry.id} className={group === entry.id ? 'selected' : ''} aria-pressed={group === entry.id} onClick={() => setGroup(entry.id)}>{entry.label} <span className="faint">{counts[entry.id]}</span></Button>)}
       </div>
-      <label className="inline-select"><span className="muted">Host</span>
-        <select aria-label="Filter by host" value={alias} onChange={event => setAlias(event.target.value)}>
-          <option value="any">Any</option>
-          {aliases.map(name => <option key={name} value={name}>{name}</option>)}
+      {host ? <span>For <strong>{host.alias}</strong> · <a href="#/audit">All hosts</a></span> :
+        <label className="inline-select"><span className="muted">Host</span>
+          <select aria-label="Filter by host" value={alias} onChange={event => setAlias(event.target.value)}>
+            <option value="">Any</option>
+            {alias && !aliases.includes(alias) && <option value={alias}>{alias}</option>}
+            {aliases.map(name => <option key={name} value={name}>{name}</option>)}
+          </select>
+        </label>}
+      <label className="inline-select"><span className="muted">Result</span>
+        <select aria-label="Filter by result" value={outcome} onChange={event => {setOutcome(event.target.value); setGroup('all');}}>
+          <option value="">Any</option><option value="succeeded">Succeeded</option><option value="failed">Failed</option>
+          <option value="refused">Refused</option><option value="unconfirmed">Unconfirmed</option>
         </select>
       </label>
       <div className="segmented" aria-label="Time range">
@@ -104,7 +120,7 @@ export default function AuditPage() {
         {!filtered.length && <p className="table-empty muted">No events match this filter.</p>}
       </div>
       <div className="table-footer">
-        <span>Newest {filtered.length} of {data?.count ?? 0} in range. The log holds no secret values: a reveal is recorded by credential name, and credentials inside a command are masked before the line is written.</span>
+        <span>Showing {filtered.length} of {data?.count ?? 0} recent events. Logs rotate at 5 MB. Check aliases and masked command details before sharing.</span>
         <span className="muted">{loading ? 'Loading…' : `${data?.segments.length ?? 0} segment(s)`}</span>
       </div>
     </>}
@@ -116,6 +132,7 @@ function chipFor(event: AuditEvent) {
 }
 
 function labelFor(event: AuditEvent) {
+  if (event.event === 'host_check' || event.event === 'host_observe') return 'SSH';
   if (event.event === 'reveal_denied') return 'DENIED';
   if (event.event === 'reveal') return 'REVEAL';
   if (event.event === 'password_rotate') return 'ROTATE';
@@ -129,6 +146,8 @@ function labelFor(event: AuditEvent) {
 
 function verbFor(event: AuditEvent) {
   switch (event.event) {
+    case 'host_check': return 'Checked connection';
+    case 'host_observe': return 'Collected host info';
     case 'exec': return 'Ran a command';
     case 'exec_result': return 'Command finished';
     case 'reveal': return 'Secret revealed';
@@ -151,7 +170,7 @@ function detailFor(event: AuditEvent) {
   if (event.event === 'password_rotate') return event.credential || '';
   if (event.event.startsWith('tunnel_')) return [event.tunnel, event.forward].filter(Boolean).join(' · ');
   if (event.event === 'session_log') return event.path || '';
-  return event.host || '';
+  return event.error_code || event.host || '';
 }
 
 function detailIsMono(event: AuditEvent) {
@@ -162,13 +181,13 @@ function outcomeFor(event: AuditEvent) {
   if (event.event === 'reveal_denied') return <Badge tone="failed">refused</Badge>;
   if (event.event === 'exec_result' || event.event === 'exec') {
     const code = event.returncode;
-    if (code === null || code === undefined) return <span className="faint">—</span>;
+    if (code === null || code === undefined) return <span className="muted">Unconfirmed</span>;
     return <Badge tone={code === 0 ? 'ok' : 'failed'}>{`exit ${code}`}</Badge>;
   }
   if (event.event === 'reveal') return <Badge>ok</Badge>;
   if (event.event === 'password_rotate') return event.ok ? <Badge tone="ok">saved</Badge> : <Badge tone="failed">not saved</Badge>;
   if (event.event === 'tunnel_open' && event.pid) return <span className="mono muted">{`pid ${event.pid}`}</span>;
-  return <span className="faint">—</span>;
+  return <Badge tone={event.outcome === 'failed' ? 'failed' : event.outcome === 'succeeded' ? 'ok' : ''}>{event.outcome || 'unconfirmed'}</Badge>;
 }
 
 function clock(value: string) {

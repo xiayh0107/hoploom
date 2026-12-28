@@ -87,8 +87,8 @@ it('collects on deliberate hover, loads missing values inline and reuses the res
   fireEvent.mouseLeave(name);await act(async()=>{vi.advanceTimersByTime(150);});
   fireEvent.mouseEnter(name);await act(async()=>{vi.advanceTimersByTime(300);});
   expect(mocked.mock.calls.filter(([,options])=>options?.method==='POST')).toHaveLength(1);
-  view.rerender(<HostsPage hosts={[host({last_test_at:new Date().toISOString(),last_test_status:'failed'})]} credentials={[]} runtime={runtime} hash="#/hosts" onRefresh={refresh} onCreateCredential={vi.fn()}/>);
-  expect(screen.getByRole('tooltip')).toHaveTextContent('Failed');
+  view.rerender(<HostsPage hosts={[host({last_test_at:new Date().toISOString(),last_test_status:'failed',availability:'failed'})]} credentials={[]} runtime={runtime} hash="#/hosts" onRefresh={refresh} onCreateCredential={vi.fn()}/>);
+  expect(screen.getByRole('tooltip')).toHaveTextContent('Check failed');
   expect(screen.getByRole('tooltip')).toHaveTextContent('Ubuntu 24.04 LTS');
 });
 

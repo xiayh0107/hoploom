@@ -10,9 +10,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
+from . import heartbeat_alerts, heartbeat_policies
 from .host_metadata import address_scope, observation_time, sanitize_facts, sanitize_host_key, validate_geo, validate_resolved_ip
 from .paths import database_path, ensure_private_dir
 from .validation import (
+    ALIAS_RE,
     DEFAULT_TUNNEL_BIND_HOST,
     ValidationError,
     format_forward_spec,
@@ -47,9 +49,11 @@ from .validation import (
 )
 
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 SERVER_CONTEXTS_SETTING = "server_contexts"
 SSH_CONFIG_SOURCES_SETTING = "ssh_config_import_sources"
+DEFAULT_HOST_SETTING = "execution.default"
+SESSION_HOST_PREFIX = "execution.session."
 
 
 def utc_now() -> str:
@@ -127,6 +131,11 @@ class Database:
                 raise DatabaseError(f"database schema {version} is newer than supported {SCHEMA_VERSION}")
             if version == SCHEMA_VERSION:
                 return
+            # Early inventories can predate settings. Every host read now
+            # includes the default selection in the same SQLite snapshot.
+            connection.execute("""CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL
+            )""")
             if version == 0:
                 self._execute_schema(connection,
                     """
@@ -159,12 +168,6 @@ class Database:
                     last_test_error_code TEXT,
                     last_test_message TEXT,
                     created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS settings (
-                    key TEXT PRIMARY KEY,
-                    value TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
 
@@ -396,6 +399,24 @@ class Database:
                     PRAGMA user_version = 9;
                 """)
                 version = 9
+            if version == 9:
+                self._execute_schema(connection, """
+                    CREATE TABLE IF NOT EXISTS heartbeat_streaks (
+                        server_id TEXT PRIMARY KEY REFERENCES servers(id) ON DELETE CASCADE,
+                        failures INTEGER NOT NULL CHECK(failures > 0),
+                        offline INTEGER NOT NULL CHECK(offline IN (0, 1))
+                    );
+                    CREATE TABLE IF NOT EXISTS heartbeat_events (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        server_id TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+                        kind TEXT NOT NULL CHECK(kind IN ('offline', 'recovered')),
+                        occurred_at TEXT NOT NULL,
+                        failures INTEGER NOT NULL,
+                        desktop_pending INTEGER NOT NULL DEFAULT 0,
+                        desktop_failed INTEGER NOT NULL DEFAULT 0
+                    );
+                    PRAGMA user_version = 10;
+                """)
         if is_new and os.name != "nt":
             self.path.chmod(stat.S_IRUSR | stat.S_IWUSR)
 
@@ -425,6 +446,7 @@ class Database:
     def _server_dict(row: sqlite3.Row) -> dict[str, Any]:
         return {
             "id": row["id"],
+            "is_default": bool(row["is_default"]),
             "alias": row["alias"],
             "hostname": row["hostname"],
             "port": row["port"],
@@ -593,6 +615,8 @@ class Database:
             if hosts and not detach:
                 raise ConflictError("credential is still assigned to one or more servers")
             if detach:
+                for host_id in host_ids:
+                    heartbeat_alerts.forget(connection, host_id)
                 connection.execute("""UPDATE servers SET credential_id = NULL, updated_at = ?, last_test_at = NULL,
                     last_test_status = NULL, last_test_latency_ms = NULL, last_test_error_code = NULL,
                     last_test_message = NULL, last_success_at = NULL WHERE credential_id = ?""", (now, current["id"]))
@@ -627,10 +651,59 @@ class Database:
         return [json.loads(row["result"]) for row in rows]
 
     def _server_query(self) -> str:
-        return """
-            SELECT s.*, c.label AS credential_label, c.kind AS credential_kind
+        return f"""
+            SELECT s.*, c.label AS credential_label, c.kind AS credential_kind,
+                   s.id = (SELECT value FROM settings WHERE key = '{DEFAULT_HOST_SETTING}') AS is_default
             FROM servers s LEFT JOIN credentials c ON c.id = s.credential_id
         """
+
+    @staticmethod
+    def _target_key(session: str | None) -> str:
+        if session is None:
+            return DEFAULT_HOST_SETTING
+        # Only a local, non-secret label. An empty session must never select the default.
+        if not ALIAS_RE.fullmatch(session):
+            raise ValidationError("session must be a local label of 1–63 letters, digits, '.', '_' or '-'")
+        return SESSION_HOST_PREFIX + session
+
+    def execution_target(self, session: str | None = None) -> dict[str, Any] | None:
+        """Resolve a saved selection strictly by ID, never by a recycled alias."""
+        key = self._target_key(session)
+        with closing(self.connect()) as connection:
+            row = connection.execute(
+                self._server_query() + " WHERE s.id = (SELECT value FROM settings WHERE key = ?)",
+                (key,),
+            ).fetchone()
+        return self._server_dict(row) if row else None
+
+    def set_execution_target(
+        self, identifier: str | None, *, session: str | None = None, expected_id: str | None = None,
+    ) -> dict[str, Any] | None:
+        key = self._target_key(session)
+        with self.transaction() as connection:
+            if expected_id is not None:
+                saved = connection.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+                if not saved or saved["value"] != expected_id:
+                    raise ConflictError("The selected host changed. Refresh the host list first.")
+            if identifier is None:
+                connection.execute("DELETE FROM settings WHERE key = ?", (key,))
+                return None
+            host = self._get_server(connection, identifier)
+            connection.execute(
+                """INSERT INTO settings(key, value, updated_at) VALUES (?, ?, ?)
+                   ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at""",
+                (key, host["id"], utc_now()),
+            )
+            if session is None:
+                host["is_default"] = True
+            return host
+
+    @staticmethod
+    def _forget_targets(connection: sqlite3.Connection, server_id: str) -> None:
+        connection.execute(
+            "DELETE FROM settings WHERE value = ? AND (key = ? OR key GLOB ?)",
+            (server_id, DEFAULT_HOST_SETTING, SESSION_HOST_PREFIX + "*"),
+        )
 
     @staticmethod
     def _context_name(value: str) -> str:
@@ -694,6 +767,26 @@ class Database:
             {"name": names[key], "count": counts.get(key, 0)}
             for key in sorted(names, key=lambda item: names[item].casefold())
         ]
+
+    def replace_server_tags(self, hosts: list[dict[str, Any]], tags: list[str]) -> dict[str, Any]:
+        """Commit the reviewed membership changes together, without touching SSH settings."""
+        if not 1 <= len(hosts) <= 64 or len({host["id"] for host in hosts}) != len(hosts):
+            raise ValidationError("Select between 1 and 64 distinct hosts.")
+        normalized = validate_server_tags(tags)
+        encoded = json.dumps(normalized, ensure_ascii=False)
+        changed = 0
+        with self.transaction() as connection:
+            now = utc_now()
+            for host in hosts:
+                row = connection.execute("SELECT alias, tags FROM servers WHERE id = ?", (host["id"],)).fetchone()
+                if (row is None or row["alias"] != host["alias"]
+                        or json.loads(row["tags"] or "[]") != host["tags"]):
+                    raise ConflictError("Selection changed. Refresh and review tags again.")
+                if normalized != host["tags"]:
+                    connection.execute("UPDATE servers SET tags = ?, updated_at = ? WHERE id = ?",
+                                       (encoded, now, host["id"]))
+                    changed += 1
+        return {"changed": changed, "tags": normalized}
 
     def create_server_context(
         self, name: str, *, server_ids: list[str] | None = None
@@ -817,14 +910,20 @@ class Database:
         return {"name": requested, "removed_from": removed_from}
 
     @staticmethod
-    def _find_server_row(connection: sqlite3.Connection, identifier: str) -> sqlite3.Row:
-        row = connection.execute(
+    def _one_server(rows: list[sqlite3.Row], identifier: str) -> sqlite3.Row:
+        if not rows:
+            raise NotFoundError(f"server not found: {identifier}")
+        if len(rows) > 1:
+            raise ConflictError("Host ID matches another host's alias. Choose an unambiguous host.")
+        return rows[0]
+
+    @classmethod
+    def _find_server_row(cls, connection: sqlite3.Connection, identifier: str) -> sqlite3.Row:
+        rows = connection.execute(
             "SELECT id, alias FROM servers WHERE id = ? OR alias = ? COLLATE NOCASE",
             (identifier, identifier),
-        ).fetchone()
-        if not row:
-            raise NotFoundError(f"server not found: {identifier}")
-        return row
+        ).fetchall()
+        return cls._one_server(rows, identifier)
 
     @classmethod
     def _resolve_server_rows(
@@ -1565,12 +1664,10 @@ class Database:
             return self._get_server(connection, identifier)
 
     def _get_server(self, connection: sqlite3.Connection, identifier: str) -> dict[str, Any]:
-        row = connection.execute(
+        rows = connection.execute(
             self._server_query() + " WHERE s.id = ? OR s.alias = ? COLLATE NOCASE", (identifier, identifier)
-        ).fetchone()
-        if not row:
-            raise NotFoundError(f"server not found: {identifier}")
-        return self._server_dict(row)
+        ).fetchall()
+        return self._server_dict(self._one_server(rows, identifier))
 
     def _validate_server_payload(self, payload: dict[str, Any], *, current_id: str | None = None, connection: sqlite3.Connection | None = None, current_geo: dict[str, Any] | None = None) -> dict[str, Any]:
         alias = validate_alias(str(payload["alias"]))
@@ -1747,13 +1844,19 @@ class Database:
                         current["id"],
                     ),
                 )
-                if (current["hostname"], current["port"]) != (normalized["hostname"], normalized["port"]):
-                    # Observations belong to the checked endpoint, not a reused alias.
+                if any(current[field] != normalized[field] for field in ("hostname", "port", "username", "credential_id", "proxy_jumps")):
+                    heartbeat_alerts.forget(connection, current["id"])
+                if any(current[field] != normalized[field] for field in ("hostname", "port", "username")):
+                    self._forget_targets(connection, current["id"])
                     connection.execute(
-                        """UPDATE servers SET facts = NULL, last_resolved_ip = NULL, host_key = NULL,
-                            last_success_at = NULL, last_test_at = NULL, last_test_status = NULL,
+                        """UPDATE servers SET last_success_at = NULL, last_test_at = NULL, last_test_status = NULL,
                             last_test_latency_ms = NULL, last_test_error_code = NULL, last_test_message = NULL
                             WHERE id = ?""", (current["id"],),
+                    )
+                if (current["hostname"], current["port"]) != (normalized["hostname"], normalized["port"]):
+                    connection.execute(
+                        "UPDATE servers SET facts = NULL, last_resolved_ip = NULL, host_key = NULL WHERE id = ?",
+                        (current["id"],),
                     )
                 if current["alias"].casefold() != normalized["alias"].casefold():
                     dependent_rows = connection.execute("SELECT id, proxy_jumps FROM servers WHERE id != ?", (current["id"],)).fetchall()
@@ -1797,6 +1900,8 @@ class Database:
             dependents = [s["alias"] for s in self._list_servers(connection) if target in {j.casefold() for j in s["proxy_jumps"]}]
             if dependents:
                 raise ConflictError(f"server is used as ProxyJump by: {', '.join(dependents)}")
+            self._forget_targets(connection, current["id"])
+            heartbeat_policies.forget(connection, current["id"], utc_now())
             connection.execute("DELETE FROM servers WHERE id = ?", (current["id"],))
             sources = self._ssh_config_sources(connection)
             if sources.pop(current["id"], None) is not None:
@@ -1808,13 +1913,16 @@ class Database:
         identifier: str,
         *,
         status: str,
-        latency_ms: int,
+        latency_ms: int | None,
         error_code: str | None,
         message: str,
         expected_endpoint: tuple[str, int] | None = None,
+        expected_username: str | None = None,
     ) -> dict[str, Any]:
         with self.transaction() as connection:
             current = self._get_server(connection, identifier)
+            if expected_username is not None and current["username"] != expected_username:
+                return current
             if expected_endpoint is not None and expected_endpoint != (current["hostname"], current["port"]):
                 return current
             checked_at = utc_now()
@@ -1826,7 +1934,48 @@ class Database:
                 """,
                 (checked_at, status, latency_ms, error_code, message[:500], checked_at, status, checked_at, current["id"]),
             )
+            if status == "ok":
+                heartbeat_alerts.observe(connection, current["id"], checked_at, None)
         return self.get_server(current["id"])
+
+    def record_heartbeat(self, snapshot: dict[str, Any], *, latency_ms: int, error_code: str | None) -> bool:
+        """Commit only if the original profile and check are still current.
+
+        Background probes never bump the profile revision or replace a newer
+        manual result. Nothing from the SSH output is persisted.
+        """
+        with self.transaction() as connection:
+            now = utc_now()
+            result = connection.execute(
+                """UPDATE servers SET last_test_at = ?, last_test_status = ?, last_test_latency_ms = ?,
+                       last_test_error_code = ?, last_test_message = ?,
+                       last_success_at = CASE WHEN ? IS NULL THEN ? ELSE last_success_at END
+                   WHERE id = ? AND updated_at = ? AND last_test_at IS ? AND alias = ?
+                     AND hostname = ? AND port = ? AND username = ? AND credential_id IS ?""",
+                (now, "failed" if error_code else "ok", latency_ms, error_code,
+                 "SSH heartbeat failed" if error_code else "SSH heartbeat succeeded", error_code, now,
+                 snapshot["id"], snapshot["updated_at"], snapshot["last_test_at"], snapshot["alias"],
+                 snapshot["hostname"], snapshot["port"], snapshot["username"], snapshot["credential_id"]),
+            )
+            if result.rowcount != 1:
+                return False
+            heartbeat_alerts.observe(connection, snapshot["id"], now, error_code)
+            return True
+
+    def heartbeat_changes(self, since: str, policy_cursor: str = "") -> tuple[int, list[dict[str, Any]], dict[str, Any]]:
+        """Small, local deltas for open views. No credentials, facts or raw messages."""
+        with closing(self.connect()) as connection:
+            connection.execute("BEGIN")
+            count = connection.execute("SELECT COUNT(*) FROM servers").fetchone()[0]
+            rows = connection.execute(
+                """SELECT id, updated_at, last_test_at, last_test_status, last_test_error_code,
+                          last_test_latency_ms, last_success_at
+                   FROM servers WHERE last_test_at > ? ORDER BY last_test_at""", (since,)
+            ).fetchall()
+            revision = heartbeat_policies.revision(connection)
+            settings = {"alerts": heartbeat_alerts.feed(connection), "policy_cursor": revision,
+                        "policies": None if revision == policy_cursor else heartbeat_policies.all_overrides(connection)}
+        return count, [dict(row) for row in rows], settings
 
     def record_observation(
         self, identifier: str, *, facts: dict[str, Any] | None = None,

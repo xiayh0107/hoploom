@@ -25,8 +25,8 @@ Plugin discovery/resolution stays strictly local and never runs plugin code.
 HTTP keeps cookie/CSRF/reveal authorization and transfer staging. CLI owns
 arguments, local prompts, terminal checks and output. CLI never calls HTTP.
 
-Core validation and schema version 9 remain authoritative (schema 8 -> 9 adds
-`plugins` and `server_plugins`). Schema checks and
+Core validation and schema version 10 remain authoritative. Schema 9 adds
+plugin tables and schema 10 stores heartbeat streaks and events. Schema checks and
 migrations, partial read/merge/write updates, and ProxyJump graph validation
 hold one SQLite write transaction. Alias renames validate the resulting graph
 before rewriting dependencies. Config rendering serializes its snapshot and
@@ -106,8 +106,15 @@ describe implemented operations; native-window/dialog capabilities are false.
 | Resource | Routes and operations |
 |---|---|
 | Runtime | `GET /api/v1/runtime` |
+| Session activity | `GET /api/v1/operations` returns this session's active, queued, transfer and canceling counts. |
+| Tag review | `PUT /api/v1/hosts/tags` checks up to 64 unique IDs, aliases and original tag lists in one transaction. A stale selection yields 409. |
 | Hosts | `GET, POST /api/v1/hosts`; `GET, PATCH, DELETE /api/v1/hosts/{identifier}` |
 | Workspace | `GET /api/v1/hosts/{identifier}/workspace` returns host, credential metadata, saved paths, Skills and bound service plugins |
+| Execution default | `PUT /api/v1/hosts/{identifier}/default` takes `{"enabled":true}` to select the profile or `{"enabled":false}` to clear it only if still selected. Returns the updated host. |
+| Heartbeat | `GET /api/v1/heartbeat` for local status and changes. Use `POST /api/v1/heartbeat/start` and `POST /api/v1/heartbeat/stop` for explicit lifecycle controls. |
+| Heartbeat login startup | `GET /api/v1/heartbeat/autostart` reads registration and saved scope. `PUT` on the same route changes startup for the current user. |
+| Heartbeat alerts | `GET /api/v1/heartbeat/alerts` returns settings, unresolved host IDs and recent events. `PUT` saves inventory defaults. |
+| Heartbeat policies | `PATCH /api/v1/heartbeat/policies` changes selected fields for 1–64 hosts in one transaction. |
 | Route | `GET /api/v1/hosts/{identifier}/route` returns actual managed hops, external boundaries and cached `blocked_by` |
 | Notes | `PUT /api/v1/hosts/{identifier}/notes`, with `mode: append, set, clear` |
 | Diagnostics | `POST /api/v1/hosts/{identifier}/test` or `/diagnose`; optional bounded `timeout` |
@@ -143,13 +150,89 @@ and rejects fields belonging to another credential kind.
 
 Host responses include nullable, saved `facts`, `host_key`, `geo`,
 `last_resolved_ip`, and `last_success_at`, plus local `address_scope`,
-`proxy_jump_details` and `jump_for_count`. Only explicit tests resolve DNS and
-inspect local known-host keys; successful diagnosis stores sanitized system
+`proxy_jump_details` and `jump_for_count`. Inventory reads avoid DNS and SSH.
+Explicit checks and authorized heartbeats use OpenSSH. Successful diagnosis stores sanitized system
 facts. `verified` requires a negotiated SHA256 key matching a saved ordinary
 host key; missing evidence remains `unknown`. No key is accepted by HTTP.
 Failure retains prior system facts and last-success history. Hostname/port
 changes clear derived observations, and late old-endpoint results are ignored.
 Country/city is currently manual only; no online lookup occurs.
+
+Host lists, details and workspaces include `is_default`, `availability`,
+`status_expires_at` and `last_heartbeat_at`. These are local observations.
+The default mutation requires a session and CSRF. Clearing a superseded
+selection returns 409. Refresh the full inventory after a default change so
+the previous host also loses its marker. Conversation labels stay outside
+the browser API. See [execution environments](cli.md#execution-environments).
+
+With `capabilities.heartbeat` the client can read `GET /api/v1/heartbeat`
+and pass the returned `cursor` as the URL-encoded `since` query parameter
+on the next read. Each response includes `service`, `host_count`, `cursor`
+and `changes` with health fields and profile revisions. Apply newer results
+only to matching host IDs and revisions. Refresh the inventory if its size
+or a profile revision changes. These reads never start SSH or access a vault.
+
+Both control routes require an authenticated session and CSRF. The start
+body accepts `identifiers`, `interval`, `timeout` and `concurrency` as described
+in [background heartbeats](cli.md#background-heartbeats). Omitted or null
+`identifiers` monitors all profiles. An empty array is rejected. Stop requires
+the current service's `started_at`. A stale stop or duplicate start returns
+409. The worker outlives the UI and holds a per-inventory OS lock. It has no
+HTTP listener. Stop requests target the specific run through a private file.
+
+When `capabilities.heartbeat_autostart` is available, opening the heartbeat
+dialog reads the login setting once. The response includes `supported`,
+`enabled`, `backend`, saved scope and timing, and an optional `problem`.
+Authenticated, CSRF-protected `PUT` accepts `{"enabled":false}` to disable.
+To enable, send `enabled: true` with the current worker's `started_at` to
+copy its settings, or supply stable host IDs in `identifiers` and start
+options. A stale worker returns 409. Omitting the IDs without a worker
+timestamp selects all current and future hosts. No client can supply a
+startup executable, command line or path. Changes affect future logins only.
+
+The heartbeat snapshot also includes `alerts`. Older backends omit this field.
+The web client uses the first event ID as its initial high-water mark. Later
+polls deliver new events independently of the observation cursor. Event IDs
+increase even if profiles or older events are removed. Events include the
+host ID, kind (`offline` or `recovered`), timestamp, failure count and whether
+desktop dispatch failed. Host aliases come from the local inventory.
+
+The authenticated, CSRF-protected alert update takes `enabled` (boolean),
+`failure_threshold` (integer 1–30) and optional `desktop_enabled` (default
+false). Desktop delivery requires alerts to be enabled. Writes return the
+same fields as the alert read. They never initiate an SSH check or test
+notification. See [alert behavior](cli.md#offline-and-recovery-alerts).
+
+Import preview returns a `revision` for the resolved plan and the matching
+local profiles. Pass this as `expected_revision` on apply. A changed plan
+returns 409 before any profile is updated. Review a fresh preview before
+requesting overwrite again. Older clients may omit this optional field.
+
+For per-host heartbeat settings, keep the `policies` map from the heartbeat
+snapshot, keyed by stable host ID. Hosts absent from the map and fields set
+to `null` follow defaults. Pass the returned `policy_cursor` on the next read
+alongside `since`. When the map is unchanged the server sends `policies: null`.
+Replace the cached map on every other response, including an empty map.
+The web client hides these controls on older backends without the fields.
+
+Authenticated, CSRF-protected `PATCH /api/v1/heartbeat/policies` takes
+`host_ids` (1–64 distinct IDs), `changes` and an optional `policy_cursor`.
+Send the editor's original cursor to guard against conflicting host edits.
+The response includes the complete map, new cursor and alert feed.
+
+```json
+{
+  "host_ids": ["id-a", "id-b"],
+  "changes": {"failure_threshold": 2, "interval": null},
+  "policy_cursor": "0"
+}
+```
+
+Omitted fields retain their values. An explicit `null` removes an override.
+Allowed fields are `interval` (5–240 seconds), `failure_threshold` (1–30),
+`enabled` and `desktop_enabled` (booleans). The effective alert switch gates
+desktop notifications. Unknown IDs return 404, stale cursors return 409 and
+invalid changes return 422. No partial updates are written.
 
 Route expansion follows OpenSSH: only the first explicit jump inherits its
 own route, because later jumps receive a command-line `-J` override. External
@@ -249,6 +332,32 @@ credential-specific, expire after 30 seconds and are consumed once across both
 API versions. IDs and labels resolve to the same grant identity. Session expiry,
 Host/Origin checks, CSP and OpenSSH host-key verification remain enforced.
 Validation errors never echo supplied input, including passwords.
+
+## Operation and result states
+
+Use `runtime.capabilities.operation_counts` to discover progress support.
+Read the session snapshot only while monitoring work. Its `transfers`
+count is a subset of `active`. Canceling work may still be queued or active.
+No operation identifiers, remote paths or session tokens appear in the
+snapshot. The original request supplies the final result. A disconnected
+request cancels its own work. A local cancellation can precede server
+cleanup and says nothing about a committed remote write.
+
+| State | Meaning in the Web UI |
+| --- | --- |
+| Unchecked | No result or no observation timestamp |
+| In progress | A request is pending, possibly queued. Prior values remain cached. |
+| Succeeded | A completed check, observation, transfer or recorded success |
+| Failed | An explicit failure with a reason or a refusal. An old success can coexist with this failure. |
+| Stale | The saved timestamp exceeded its freshness window. Refresh requires a deliberate action except for eligible hover previews or configured monitoring. |
+| Canceled | This client stopped the request. Verify ambiguous remote effects separately. |
+
+Single and bulk HTTP probes include a [task outcome](agent-tasks.md).
+Explicit Web checks and observations, CLI `server test` and MCP `test_host`
+record alias, result and error code when available. The audit endpoint
+accepts `outcome` values `succeeded`, `failed`, `refused` and `unconfirmed`
+before applying the limit. A saved, stopped tunnel is a process state,
+independent of whether the latest local process-table read succeeded.
 
 ## Credential verification and deletion
 

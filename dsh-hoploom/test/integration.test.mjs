@@ -40,6 +40,7 @@ from ssh_server_manager.paths import database_path
 db = Database(database_path())
 db.create_server(alias='web1', hostname='web1.invalid', username='deploy', tags=['test'])
 db.create_server(alias='db1', hostname='db1.invalid', username='alice', proxy_jumps=['web1'])
+db.set_execution_target('db1')
 db.create_server_path('web1', label='app', path='/srv/app')
 `], {
     env: { ...process.env, PYTHONPATH: scripts, SSM_DATA_DIR: dataDir,
@@ -82,6 +83,13 @@ test('real DSH registry discovers and calls the isolated Python backend', { skip
   assert.equal(hosts.length, 1)
   assert.equal(hosts[0].alias, 'web1')
   assert.equal(hosts[0].last_test_status, null)
+  assert.equal(hosts[0].availability, 'unknown')
+  assert.equal(hosts[0].last_heartbeat_at, null)
+  const choice = payload(await call(ctx, 'list_hosts', { selected_id: hosts[0].id }))
+  assert.equal(choice.selected_id, hosts[0].id)
+  const inventory = payload(await call(ctx, 'list_hosts'))
+  assert.equal(inventory.heartbeat_running, false)
+  assert.equal(inventory.selected_id, inventory.hosts.find(item => item.alias === 'db1').id)
   const route = payload(await call(ctx, 'host_route', { host: 'db1' }))
   assert.match(JSON.stringify(route), /web1/)
   assert.match(JSON.stringify(payload(await call(ctx, 'saved_paths', { hosts: ['web1'] }))), /\/srv\/app/)

@@ -1,7 +1,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Hoploom — A Local Signal Path for Every Host</title>
-<meta name="description" content="A local-first SSH workspace that turns hosts, approvals, credentials, and Agent skills into one observable path.">
+<meta name="description" content="Import personal hosts, add a GPU node, or connect through a bastion. A local SSH workspace for humans and Agents.">
 <meta name="theme-color" content="#000000">
 <link rel="stylesheet" href="assets/semantic-map.css">
 <style>
@@ -32,12 +32,6 @@
   --shadow-xl: 0 20px 40px rgba(0, 0, 0, 0.8);
   --transition: 200ms cubic-bezier(0.4, 0, 0.2, 1);
 
-  --page-soft: #0a0a0a;
-  --panel: #111111;
-  --ink: #fafafa;
-  --muted: #a1a1a1;
-  --faint: #737373;
-  --line: rgba(255, 255, 255, 0.08);
   --accent-soft: rgba(69, 184, 171, 0.15);
   --green: #10b981;
   --amber: #f59e0b;
@@ -214,7 +208,7 @@ html[data-lang="zh"] body [lang="en"] { display: none; }
 .hero h1 {
   max-width: 650px;
   margin: 0 0 24px;
-  font-size: clamp(46px, 6vw, 78px);
+  font-size: clamp(34px, 4.3vw, 62px);
   font-weight: 700;
   line-height: 1.1;
   letter-spacing: -0.04em;
@@ -786,11 +780,12 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.75); }
           <span lang="zh-CN">每台主机，<span class="hero-dim">都有一条本地信号路径。</span></span>
         </h1>
         <p class="hero-description">
-          <span lang="en">Hoploom turns hosts, approvals, credentials, and Agent skills into one observable path. The Agent gets context to act, while secrets stay in your vault.</span>
-          <span lang="zh-CN">Hoploom 把主机、授权、凭据和 Agent 技能变成一条可观察路径。Agent 拿到执行上下文，秘密始终留在本机保险库。</span>
+          <span lang="en">Import personal hosts, add a GPU node, or connect through a bastion. Share host context with your Agent. Keep secrets in your local vault.</span>
+          <span lang="zh-CN">导入个人主机、添加 GPU 节点，或通过跳板机连接生产环境。与 Agent 共享主机指南，密码留在本机保险库。</span>
         </p>
         <div class="hero-actions">
           <a class="btn btn-primary" href="docs/quickstart.html"><span lang="en">Get started</span><span lang="zh-CN">快速开始</span> <span aria-hidden="true">→</span></a>
+          <a class="btn" href="docs/scenarios.html"><span lang="en">Choose a task</span><span lang="zh-CN">选择使用场景</span></a>
           <button class="btn open-agent-dialog" type="button"><span lang="en">Install with your Agent</span><span lang="zh-CN">让 Agent 帮我安装</span></button>
           <a class="btn" href="#demo"><span lang="en">Trace the demo</span><span lang="zh-CN">查看互动演示</span> <span aria-hidden="true">↓</span></a>
         </div>

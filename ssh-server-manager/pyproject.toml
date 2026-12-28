@@ -64,8 +64,10 @@ include = [
   {path = "contracts/*.txt", format = "sdist"},
   {path = "docs/*.md", format = "sdist"},
   {path = "references/*.md", format = "sdist"},
-  {path = "tests/**/*.py", format = "sdist"},
-  {path = "tests/**/*.md", format = "sdist"},
+  # Legacy browser checkouts may contain dependencies under tests/ui.
+  {path = "tests/*.py", format = "sdist"},
+  {path = "tests/manual/*.py", format = "sdist"},
+  {path = "tests/manual/*.md", format = "sdist"},
   {path = "scripts/*.py", format = "sdist"},
   {path = "scripts/*.cmd", format = "sdist"},
   {path = "scripts/bootstrap", format = "sdist"},
@@ -84,7 +86,7 @@ include = [
 exclude = [
   "**/__pycache__/**", "**/*.pyc", ".venv/**", "target/**", "build/**", "dist/**",
   "frontend/node_modules/**", "frontend/test-results/**", "frontend/playwright-report/**", "frontend/dist/**",
-  "tests/.pytest_cache/**", "tests/manual/tmp/**",
+  "tests/.pytest_cache/**", "tests/manual/tmp/**", "tests/ui/**",
   {path = "scripts/ssh_server_manager/_native*.so", format = "sdist"},
   {path = "scripts/ssh_server_manager/_native*.pyd", format = "sdist"},
 ]

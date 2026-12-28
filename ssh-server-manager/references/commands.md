@@ -35,6 +35,9 @@ Report those as optional limitations and continue onboarding; install or
 configure them only when needed for the user's requested task.
 Failed dependency rows in `doctor --json` include a `dependency_plan` argv list
 for the corresponding `deps plan` command.
+Use `next_steps` for the affected `check`, recommended `action`, local
+`command` argument list and `guide` path. The ready step points to the UI.
+Open it only when appropriate for the user's task.
 
 `deps` defaults to core dependencies only. Repeat `--feature` to select more
 than one capability. `plan` is read-only and exits `0` when the plan is
@@ -93,6 +96,86 @@ aliases. Do not add remote `server test` calls only for onboarding, do not lead
 with database/config paths or raw JSON, and do not require the user to learn
 CLI syntax. Make clear that stored secrets remain in the local OS vault and
 that a successful `doctor` does not prove a host login has been tested.
+
+## Task outcomes
+
+Use `--task-json` on `server list`, `server test`, `exec` (before `--`),
+`get`, `put`, `cp`, `tunnel status` and `skill resolve` to omit raw output.
+Read `task.target`, `action`, `status`, `error_code`, `retryable` and
+`next_step`. Confirm permission before a remote call. On `verify-outcome`
+stop until the original result is known. See [six examples](../docs/agent-tasks.md).
+
+## Execution environments
+
+```bash
+./scripts/hoploom env list [--session NAME] [--json]
+./scripts/hoploom env default [ALIAS | --clear] [--json]
+./scripts/hoploom env use ALIAS [--session NAME] [--json]
+./scripts/hoploom env current [--session NAME] [--json]
+./scripts/hoploom env reset --session NAME [--json]
+./scripts/hoploom env remove ALIAS [--yes] [--json]
+```
+
+The list uses saved SSH profiles. `is_default` is local to the inventory.
+`is_selected` marks the requested conversation's target or the default when
+no conversation was supplied. `last_heartbeat_at` is the last successful
+connection. `availability` is `online`, `unreachable`, `failed`, `stale` or
+`unknown`. See [execution environments](../docs/cli.md#execution-environments).
+
+Save the generated label from the first `env use` in the current chat and
+reuse it only there. `server test`, `server diagnose`, `exec` and `connect`
+accept exactly one target, either an alias/ID, `--default` or `--session NAME`.
+Check the target before resolving its skills. If the selection is missing,
+the CLI reports `environment-not-selected`. List the available hosts and ask
+for a new choice. Never auto-retry on `recovery.candidates`. `env remove`
+uses the same confirmation and dependency checks as `server remove`.
+
+## Background heartbeats
+
+```bash
+./scripts/hoploom heartbeat start [--host ALIAS ...] [--interval 30] [--timeout 5] [--concurrency 4] [--json]
+./scripts/hoploom heartbeat status [--json]
+./scripts/hoploom heartbeat stop [--json]
+./scripts/hoploom heartbeat autostart enable [--host ALIAS ...] [--interval 30] [--timeout 5] [--concurrency 4] [--json]
+./scripts/hoploom heartbeat autostart status [--json]
+./scripts/hoploom heartbeat autostart disable [--json]
+./scripts/hoploom heartbeat alerts status [--json]
+./scripts/hoploom heartbeat alerts enable [--failures 3] [--desktop] [--json]
+./scripts/hoploom heartbeat alerts disable [--json]
+./scripts/hoploom heartbeat policy --host ALIAS [--host ALIAS ...] [--json]
+./scripts/hoploom heartbeat policy --host ALIAS [--interval SECONDS|default] \
+  [--failures COUNT|default] [--alerts on|off|default] \
+  [--desktop on|off|default] [--json]
+./scripts/hoploom heartbeat policy --host ALIAS [--host ALIAS ...] --reset [--json]
+```
+
+Only start recurring checks if the user requested ongoing monitoring. Repeat
+`--host` for a fixed subset. Omission includes every stored host and future
+additions. The worker persists after CLI or UI exit. It runs a strict SSH
+login with `true`, stores no command output and pauses on authentication or
+host-key rejection. Use `env list` for timestamps and service status for
+`paused_ids`. Fix trust or login issues and check the host explicitly before
+resuming. See [heartbeat options](../docs/cli.md#background-heartbeats).
+
+Login startup needs its own explicit request. Use `autostart status` for
+the saved login scope and `heartbeat status` for the active worker.
+`autostart enable` saves the supplied settings for future logins. Retain
+every requested `--host` when changing the schedule. Omitting the host list
+selects the whole inventory. Neither enable nor disable changes the current run.
+
+Alert settings provide inventory defaults. `alerts status` reports settings, open
+outages and up to 50 recent transitions. Enable keeps the saved threshold
+unless `--failures` specifies 1–30 network failures. The initial value is 3.
+Without `--desktop`, enable selects web notifications only. Desktop messages
+show aliases. Disable clears counters and open outages for hosts that follow
+the default. Explicit host opt-ins still apply. See [offline and recovery alerts](../docs/cli.md#offline-and-recovery-alerts).
+
+`heartbeat policy` reads the named hosts' overrides and effective settings.
+Repeat `--host` for 1–64 distinct targets. Set only the requested interval
+(5–240 seconds), threshold (1–30 failures), alerts or desktop delivery.
+Omitted fields stay unchanged. Use `default` to inherit one field or
+`--reset` alone to inherit all four. Changes apply together and never start
+monitoring. See [per-host heartbeat settings](../docs/cli.md#per-host-heartbeat-settings).
 
 ## Servers
 
@@ -390,7 +473,7 @@ offering it, and report the missing component instead of retrying. Prefer
 ./scripts/hoploom tunnel add NAME --server ALIAS (--local SPEC | --remote SPEC | --dynamic SPEC) [--note TEXT] [--json]
 ./scripts/hoploom tunnel edit NAME [--name NEW] [--server ALIAS] [--note TEXT] [--spec SPEC] [--kind KIND] [--json]
 ./scripts/hoploom tunnel open NAME [--timeout SECONDS] [--foreground] [--json]
-./scripts/hoploom tunnel close NAME [--json]
+./scripts/hoploom tunnel close NAME [--preview] [--json]
 ./scripts/hoploom tunnel status [--server ALIAS] [--json]
 ./scripts/hoploom tunnel remove NAME [--yes] [--json]
 ```

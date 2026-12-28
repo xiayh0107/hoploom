@@ -28,7 +28,11 @@ else
 fi
 
 say() { printf '%s\n' "$*"; }
-fail() { printf 'error: %s\n' "$*" >&2; exit 1; }
+diagnostics() {
+  say "For help, share only the OS, Python and Hoploom versions, install method, failed step and error code."
+  say "Omit secrets, launch links, cookies, config files and full output."
+}
+fail() { printf 'error: %s\n' "$*" >&2; diagnostics >&2; exit 1; }
 
 command -v python3 >/dev/null 2>&1 || fail "python3 (3.10+) is required"
 python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)' \
@@ -72,9 +76,9 @@ fi
 # 2. Dependencies (idempotent: reuses the venv when present).
 say "Installing Hoploom into $SOURCE/.venv ..."
 if [ "$SOURCE_MODE" = 1 ]; then
-  python3 "$SOURCE/scripts/bootstrap.py" >/dev/null
+  python3 "$SOURCE/scripts/bootstrap.py" >/dev/null || fail "Source build failed"
 else
-  python3 "$SOURCE/scripts/bootstrap.py" --wheel "$VERSION" >/dev/null
+  python3 "$SOURCE/scripts/bootstrap.py" --wheel "$VERSION" >/dev/null || fail "Wheel installation failed"
 fi
 
 # 3. Install the canonical Skill and both CLI names; migrate owned old links.
@@ -84,12 +88,14 @@ fi
 say ""
 say "Running hoploom doctor ..."
 "$SOURCE/scripts/hoploom" doctor || {
-  say "doctor reported failed required checks above — see $SOURCE/docs/installation.md"
-  exit 1
+  fail "Check hoploom doctor --json for next_steps and see $SOURCE/docs/installation.md"
 }
 
 say ""
 say "Hoploom is installed and the required local health checks passed."
+say "First connection guide at $SOURCE/docs/quickstart.md"
+say "Open the local Web UI with hoploom ui, or check this installation with hoploom doctor --json."
+diagnostics
 say ""
 say "If you are an AI agent running this installer, do not stop here:"
 say "  1. Run: $SOURCE/scripts/hoploom server list --json"

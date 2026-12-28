@@ -8,6 +8,13 @@ All commands accept `--json` for machine-readable output unless noted.
 Errors exit with code `2` and, under `--json`, print
 `{"ok": false, "error": "<Type>", "message": "..."}` on stdout.
 
+## Minimal task output
+
+Use `--task-json` with `server list`, `server test`, `exec` (before `--`),
+`get`, `put`, `cp`, `tunnel status` and `skill resolve` for an outcome
+without command output or local file paths. Existing `--json` shapes remain
+available. See [six tested tasks and recovery steps](agent-tasks.md).
+
 ## Global
 
 ```
@@ -26,6 +33,11 @@ actually be read here, which is what separates a live forward from an orphan)
 and `audit` (log path, writability, how many segments exist and how large they
 are, and the rotation threshold). Top-level `ok` is `true` and exit code is `0`
 when every required check passes; a required failure exits `1`.
+
+`next_steps` gives one local action per required failure with a `check`
+name, `action`, `command` argument list and `guide` path. A ready machine
+gets the **Hosts** entry point for the [first connection](quickstart.md).
+These suggestions do not run any commands.
 
 The `mount` (sshfs/FUSE), `mosh`, and `geoip` checks describe optional
 capabilities. Their rows carry `required: false` and retain `ok: false` when
@@ -113,6 +125,222 @@ when two launches start at the same moment.
   commands render the config in the private cache and keep working; when the
   database is unavailable nothing can record results, so the launch prints a
   warning and the Files view reports it instead of failing each request.
+
+## Execution environments
+
+Every saved SSH profile is an execution environment. Start with
+`hoploom env list` for a compact local view. No command in the following
+example tests a host until the last line.
+
+```bash
+hoploom env list --json
+hoploom env default web1
+hoploom env use gpu01 --session build-42
+hoploom env current --session build-42 --json
+hoploom env list --session build-42
+hoploom server test --session build-42 --json
+```
+
+| Command | Effect |
+| --- | --- |
+| `env list [--session NAME]` | List all profiles by alias. A missing session leaves every row unselected, even with a default. |
+| `env default [ALIAS]` | Read the local default, or set it to a registered host. Use `--clear` to remove it. |
+| `env use ALIAS [--session NAME]` | Select a host for one conversation. Omit the name to generate a unique label. |
+| `env current [--session NAME]` | Resolve the named selection, or the default if no session was requested. Missing selections fail. |
+| `env reset --session NAME` | Forget only this conversation's selection. |
+| `env remove ALIAS [--yes]` | Remove the local profile with the same confirmation and ProxyJump checks as `server remove`. |
+
+All six commands accept `--json`. Selection commands return `scope`, `session`
+and `target`. An unset default returns `target: null` from `env default`.
+Session names are case-sensitive local labels, 1–63 characters using the
+alias syntax. Never supply a browser cookie, authentication token or chat
+transcript. The mapping survives CLI invocations until reset or invalidated.
+It stays on this machine and is excluded from inventory exports.
+
+Pass an alias or ID, `--default` or `--session NAME` to `connect`, `exec`,
+`server test` and `server diagnose`. Use exactly one. For example,
+`hoploom exec --default --json -- uptime` runs on the local default.
+An explicit alias for a single task leaves both selections intact. Deleting
+a profile or changing its hostname, port or login user clears selections that
+point to it. Renaming preserves them. No missing session falls back to a
+different host. A missing execution target returns `environment-not-selected`
+in JSON so the agent can offer the inventory again.
+
+The list returns `id`, `alias`, `is_default`, `is_selected`, `last_test_at`,
+`last_test_error_code`, `last_heartbeat_at`, `availability` and
+`status_expires_at`. Heartbeat is the most recent successful SSH observation,
+including host tests, SFTP directory connections and successful ordinary SSH
+commands or sessions. Monitoring starts only on request. A failed attempt preserves
+the previous heartbeat. Use `server test ALIAS` to refresh a specific host.
+
+| Availability | Meaning |
+| --- | --- |
+| `online` | The last observation succeeded within five minutes. |
+| `unreachable` | A recent check timed out, failed DNS or routing, or was refused. |
+| `failed` | Another check failed, including authentication and trust failures. |
+| `stale` | The result expired or its clock is ahead. Check again before relying on it. |
+| `unknown` | No usable observation exists. |
+
+On a failed host check or SSH exit 255, inspect `recovery` when present.
+`choose_host` includes up to five alternatives, with recent successes first.
+`check_connection` means no alternative was found. `automatic_retry` is false.
+If `verify_outcome` is true, the remote command may already have run. Verify its
+effect and obtain the user's choice before any further execution. Ordinary
+nonzero command exits and local command deadlines do not mark hosts offline.
+
+## Background heartbeats
+
+```bash
+hoploom heartbeat start --host gpu01 --host gpu02 --interval 15
+hoploom heartbeat status --json
+hoploom env list --json
+hoploom heartbeat stop
+```
+
+Start with `hoploom heartbeat start` to monitor all saved SSH profiles,
+including profiles added later. Repeat `--host ALIAS` for a fixed subset.
+The service resolves aliases or IDs before launching, deduplicates them and
+keeps the IDs across renames. Deleting a selected profile never adds its
+replacement to the subset. A selected target can still require jump hosts.
+
+| Option | Default | Allowed values |
+| --- | --- | --- |
+| `--interval` | 30 seconds | 5–240 seconds by default for each host |
+| `--timeout` | 5 seconds | 1–30 seconds, at most the interval |
+| `--concurrency` | 4 | 1–4 simultaneous checks |
+
+The first batch starts immediately. Later batches check just the hosts
+whose intervals have elapsed. Batches never overlap, so large inventories
+or slow routes can delay the next check. A host's timeout is capped at its
+own interval. Each result becomes available immediately to the CLI and MCP.
+Visible web views read local changes every two seconds during monitoring.
+A check uses the profile's configured SSH login, strict host-key checking
+and a fixed `true` command. It collects no system facts or command output
+for the inventory. A failure leaves the last successful heartbeat intact.
+Unreachable hosts are checked again when due. Authentication and host-key
+failures pause that host and can block dependent routes. Verify the host
+identity or fix the login, then run `hoploom server test ALIAS` successfully
+to resume. A paused result can age to `stale`.
+
+All heartbeat commands support `--json`. Service status includes `running`,
+`started_at`, `host_ids` (null for all hosts), `last_completed_at`, the last
+batch's `checked` and `failed` counts, `paused_ids` and any service-level
+`error_code`. A newly paused host also counts as failed in that batch.
+Use `env list` for individual observations. Starting a second worker for the
+same inventory fails. Stop it before changing scope or the default interval. Stop cancels
+in-flight heartbeat checks and leaves user sessions and cached results alone.
+The service runs independently of the terminal and UI until stopped or
+interrupted. Login startup is a separate opt-in setting.
+
+### Per-host heartbeat settings
+
+```bash
+hoploom heartbeat policy --host gpu01 --json
+hoploom heartbeat policy --host gpu01 --interval 10 --alerts on
+hoploom heartbeat policy --host gpu01 --host gpu02 --failures 2
+hoploom heartbeat policy --host gpu01 --desktop off
+hoploom heartbeat policy --host gpu01 --interval default
+hoploom heartbeat policy --host gpu02 --reset
+```
+
+Repeat `--host` to select up to 64 distinct hosts by alias or ID. With
+no changes, `--json` returns `hosts` with each host's `id`, `alias`,
+`overrides` and `effective` settings. An inherited interval is `null` when
+no worker is running. Use `heartbeat status` to check which hosts are monitored.
+
+| CLI option | Explicit value | Inherited from |
+| --- | --- | --- |
+| `--interval` | 5–240 seconds | Worker interval |
+| `--failures` | 1–30 network failures | Inventory threshold (initially 3) |
+| `--alerts` | `on` or `off` | Offline and recovery alerts |
+| `--desktop` | `on` or `off` | Desktop notifications |
+
+Omit a field to keep each host's current value. Use `default` to clear one
+override, or `--reset` alone to clear all four. Explicit settings survive
+changes to defaults and host renames. Desktop delivery requires alerts to
+be enabled for that host. A batch applies in one transaction. A missing
+host or invalid value cancels the entire change.
+
+Saving leaves the monitoring scope and login registration unchanged. A
+running worker recalculates due times from the last batch start for each
+host. A shorter interval can make the next check due immediately. The
+worker skips missed intervals after a long delay. The same settings apply
+after login or a restart. See [batch editing in Hosts](web-ui.md#heartbeat-settings-for-selected-hosts).
+
+### Start at login
+
+```bash
+hoploom heartbeat autostart enable --host gpu01 --host gpu02 --interval 15
+hoploom heartbeat autostart status --json
+hoploom heartbeat autostart disable
+```
+
+Enable registers a job for the current user and inventory. It starts at the
+next login after a reboot. It uses the same `--host`, `--interval`, `--timeout`
+and `--concurrency` options as `start`. Repeat the enable command to replace
+the saved settings. Omitting `--host` includes every current and future host,
+even when the running worker checks a subset. To copy a running worker's
+settings, use **Hosts → Heartbeat → Start at login**.
+
+| Platform | Where Hoploom registers the worker |
+| --- | --- |
+| macOS | A [LaunchAgent](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html) in `~/Library/LaunchAgents` |
+| Linux with systemd | A [user service](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html) enabled under `default.target` |
+| Other Linux desktops | An [XDG autostart entry](https://specifications.freedesktop.org/autostart/latest/) for a compatible graphical session |
+| Windows | A [Run value](https://learn.microsoft.com/en-us/windows/win32/setupapi/run-and-runonce-registry-keys) under the current user's registry key |
+
+The switch defaults to off and does not require administrator privileges.
+It leaves the current service alone. Use `start` or `stop` for an immediate
+change. To stop monitoring now and on future logins, use both `stop` and
+`autostart disable`. A second launch exits if the inventory already has a
+worker. Stopping the worker keeps it stopped for the rest of this session.
+
+`autostart status` checks the local registration. It reports the backend,
+saved IDs and schedule, and flags missing entries. Operating system login
+policies can still block launch. Check `heartbeat status` after login and
+make sure the SSH agent or keychain is available to that user. If you move
+the Python installation, disable and re-enable startup from the new one.
+Disable startup before deleting the inventory or uninstalling Hoploom.
+
+### Offline and recovery alerts
+
+```bash
+hoploom heartbeat alerts status --json
+hoploom heartbeat alerts enable --failures 3
+hoploom heartbeat alerts enable --failures 2 --desktop
+hoploom heartbeat alerts disable
+```
+
+Alerts start off. Configure inventory defaults from the CLI or
+**Hosts → Heartbeat → Alerts**. Changes apply to the running service without
+starting it or changing which hosts it checks. The failure threshold accepts
+1–30 consecutive network failures per host. Omitting `--failures` keeps the
+saved threshold, initially 3. Enable without `--desktop` for web alerts only.
+
+Timeouts, DNS failures, refused connections and unreachable networks count.
+Only completed background checks can raise an offline alert. An authentication
+or host key failure interrupts a pending streak and pauses checks. Once an
+outage opens, further failures stay silent. The first successful heartbeat or
+verified manual SSH login closes the outage and emits one recovery. A short
+interruption below the threshold produces neither event. A new threshold
+applies at the next check and leaves open outages intact.
+
+Status returns `settings`, `offline_ids` and the latest 50 events in `recent`,
+newest first. An open outage records the last known condition. Check the
+observation time before acting on it. Stopping or restarting monitoring
+preserves counters and open outages. Disabling alerts clears both for the
+affected hosts and leaves history and monitoring intact. A host with
+`--alerts on` keeps sending alerts when the inventory default is off.
+
+Desktop delivery is optional and includes host aliases. It runs in the local
+heartbeat worker even when the browser is closed. It requires a graphical
+session with notifications permitted. Hoploom uses
+[AppleScript on macOS](https://developer.apple.com/library/archive/documentation/LanguagesUtilities/Conceptual/MacAutomationScriptingGuide/DisplayNotifications.html),
+[`notify-send` on Linux](https://manpages.ubuntu.com/manpages/noble/man1/notify-send.1.html)
+and [Windows notification icons](https://learn.microsoft.com/en-us/dotnet/desktop/winforms/controls/notifyicon-component-overview-windows-forms)
+through Windows PowerShell. Nearby events may share one desktop message.
+If delivery fails, check the local history. A successful dispatch cannot
+guarantee that operating system focus settings allow the banner to appear.
 
 ## Servers
 
@@ -540,7 +768,7 @@ hoploom tunnel add NAME --server ALIAS (--local SPEC | --remote SPEC | --dynamic
 hoploom tunnel edit NAME [--name NEW] [--server ALIAS] [--note TEXT]
     [--spec SPEC] [--kind KIND] [--json]
 hoploom tunnel open NAME [--timeout SECONDS] [--foreground] [--json]
-hoploom tunnel close NAME [--json]
+hoploom tunnel close NAME [--preview] [--json]
 hoploom tunnel status [--server ALIAS] [--json]
 hoploom tunnel remove NAME [--yes] [--json]
 ```
@@ -554,6 +782,7 @@ steps: `add` records the intent without contacting the host, `open` starts it,
 hoploom tunnel add db1-local --server db1 --local 15432:localhost:5432
 hoploom tunnel open db1-local        # opened db1-local (...) for db1 (pid 41902)
 hoploom tunnel status                # db1-local  db1  local  127.0.0.1:15432:localhost:5432  running pid=41902
+hoploom tunnel close db1-local --preview --json
 hoploom tunnel close db1-local
 ```
 
@@ -788,7 +1017,7 @@ line, so nothing but protocol messages may go to stdout.
 
 | tool | needs | notes |
 | --- | --- | --- |
-| `list_hosts` | — | local metadata; filter by `query` or `tag` |
+| `list_hosts` | — | Cached availability, heartbeat, `heartbeat_running` and default. Filter by `query` or `tag`, confirm a chat's `selected_id`, and page with `offset`. |
 | `host_route` | — | ProxyJump hops for one host |
 | `saved_paths` | — | the directories the user saved |
 | `host_skills` | — | bound Skills metadata, never a body |
@@ -808,8 +1037,9 @@ line, so nothing but protocol messages may go to stdout.
 - `--allow-exec` without any `--allow-command` is refused at startup, because it
   would enable a tool that can never succeed.
 - Acting calls are audited under actor `mcp`.
-- An unknown host key still cannot be confirmed through MCP; verify the host
-  once in a terminal with `hoploom server test ALIAS`.
+- An unknown host key cannot be confirmed through MCP. Use interactive
+  `hoploom connect ALIAS` in a terminal and compare the fingerprint with a
+  trusted source before confirming.
 
 ### MCP over HTTP
 

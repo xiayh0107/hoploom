@@ -87,6 +87,10 @@ the Skill's `scripts/` directory. Source checkouts use `scripts/bootstrap`,
 with `--dev` for tests and `--rebuild` to preserve a broken `.venv`.
 When `doctor --json` reports a failed dependency row, its `dependency_plan`
 field is the machine-readable starting command for that row.
+Read `next_steps` for the affected checks, actions, command arguments and
+guide paths. A ready step describes the UI entry point for humans. Match the
+user's [task](scenarios.md) to the actual inventory. Never infer permission to
+start a UI, apply a preview or contact a server from a successful local check.
 
 Use the top-level `doctor` `ok` and exit code for local readiness. `mount`,
 `mosh`, and `geoip` are optional checks (`required: false`); unavailability
@@ -257,6 +261,100 @@ an `ssh-server-manager` binary, found nothing, and improvised), a one-line
 nudge like "use the hoploom skill" or "use hoploom" re-routes
 it; the skill description also carries English and Chinese trigger phrases
 so connection requests match it directly.
+
+## Act on structured results
+
+Use the [six task examples](agent-tasks.md) for minimal CLI `--task-json`,
+MCP tool names, result fields, deadlines and recovery. Confirm the host and
+effect before remote work. A timeout on a write calls for verification on
+the original host. Before interrupting a port forward, run
+`hoploom tunnel close NAME --preview --json` and disclose the affected
+host and forward. Only execute the close when authorized.
+
+## Switching hosts in a conversation
+
+An execution environment is one saved SSH profile. Ask “Which environments
+are online, and when was their last heartbeat?” The agent reads
+`hoploom env list --json` locally. A recent success lasts five minutes.
+It reports older results as stale and preserves the time of the last
+successful observation even when a later check fails.
+
+| User request | Agent action |
+| --- | --- |
+| “Make web1 my default.” | Read the inventory, match the alias, then run `hoploom env default web1 --json`. |
+| “Use gpu02 in this chat.” | Run `hoploom env use gpu02 --json` and retain the returned local session label in this chat. No SSH call. |
+| “Check the load.” | Resolve `hoploom env current --session NAME --json`, verify the selected profile, resolve its skills and run the authorized command against that ID. |
+| “Switch to gpu03.” | Update only this selection with `hoploom env use gpu03 --session NAME --json`. Drop gpu02's paths and guidance. |
+| “Go back to my default.” | Run `hoploom env reset --session NAME --json`, forget the label and read the current default. |
+
+An explicitly named host takes precedence for a single request. A missing
+selection needs a new choice. The default can fill in an omitted target for
+an unambiguous remote task. It never authorizes a task on its own.
+
+After a connection failure, a useful reply is “gpu02 timed out. gpu03
+answered a check two minutes ago. Switch this chat to gpu03?” Only offer
+hosts that exist. Wait for a choice, resolve the new context and leave the
+failed command stopped. An SSH disconnect can occur after a write. Verify
+the original outcome before considering another execution.
+
+MCP clients pass the host ID as `selected_id` on each `list_hosts` request
+and send that ID explicitly to acting tools. A missing ID fails selection.
+Compare the hostname, port and username with the previous selection before
+acting. Ask the user to choose again if any of them changed.
+The server stores no chat-wide state. When `next_offset` is present, repeat
+the same filters with that `offset` until it is null. `count` covers the whole
+filtered inventory. Default changes and removals use the CLI or host details
+in the UI. See [execution environments](cli.md#execution-environments).
+
+## Ongoing monitoring
+
+“Which hosts are online?” reads the inventory. “Keep checking gpu01 and
+gpu02 every 15 seconds” explicitly requests recurring logins. Use
+`hoploom heartbeat start --host gpu01 --host gpu02 --interval 15 --json`
+and check for existing per-host intervals before reporting the schedule.
+The local service stays active after the chat
+and browser close. Omitting `--host` includes future hosts as well.
+Read `hoploom heartbeat status --json` for the last batch and paused IDs,
+and `hoploom env list --json` for individual timestamps. Stop with
+`hoploom heartbeat stop --json` when requested.
+
+“Start at login for gpu01” authorizes
+`hoploom heartbeat autostart enable --host gpu01 --json`. A request to
+monitor now leaves login startup off unless it was already enabled.
+Read `hoploom heartbeat autostart status --json` to check the saved scope.
+Use `hoploom heartbeat autostart disable --json` to remove the login item.
+These commands leave the active worker unchanged. To stop now and prevent
+future starts, use both stop and disable when the user requests both.
+
+“Alert me after three missed checks by default” sets the inventory defaults with
+`hoploom heartbeat alerts enable --failures 3 --json`. Check
+`hoploom heartbeat alerts status --json` for active outages and existing
+desktop preferences. Include `--desktop` when the user requests desktop
+notifications or has already opted in. Otherwise use web alerts. This
+preference can expose aliases in system banners. A policy change leaves
+monitoring stopped if it was stopped. Report that separately. Use
+`hoploom heartbeat alerts disable` to silence hosts following the default.
+Explicit host opt-ins still apply and history is preserved.
+See [offline and recovery alerts](cli.md#offline-and-recovery-alerts).
+
+For “Change just gpu01 and gpu02 to alert after two failures”, update the
+two named hosts together.
+
+```bash
+hoploom heartbeat policy --host gpu01 --host gpu02 \
+  --failures 2 --alerts on --json
+```
+
+Omit the interval and desktop flag to preserve each existing preference.
+Use `--interval default` to restore only the service interval. Without
+change flags the same command reads the overrides and effective values.
+Check the active scope separately. In the UI use **Heartbeat settings**
+on the selected rows. See [per-host heartbeat settings](cli.md#per-host-heartbeat-settings).
+
+MCP's `list_hosts` reports `heartbeat_running` without enabling remote tools.
+Use the Hosts control for changes in an MCP-only client. A paused login
+requires attention to the saved credentials or host key. Avoid repeated
+authentication attempts. See [background heartbeats](cli.md#background-heartbeats).
 
 ## Patterns for agent automation
 

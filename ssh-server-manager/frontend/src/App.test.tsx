@@ -10,6 +10,7 @@ vi.mock('./api', async original => ({...await original<typeof import('./api')>()
 vi.mock('./pages/HostsPage', () => ({
   default: ({hosts, credentials, onRefresh}: {hosts: Host[]; credentials: Credential[]; onRefresh: (ids?: string[]) => Promise<void>}) => <>
     <output data-testid="host-snapshot">{hosts.map(value => value.alias).join(',')}</output>
+    <output data-testid="availability-snapshot">{hosts.map(value => value.availability).join(',')}</output>
     <output data-testid="credential-snapshot">{credentials.map(value => value.label).join(',')}</output>
     <button onClick={() => void onRefresh()}>Refresh shared snapshots</button>
     <button onClick={() => void onRefresh(['host-a'])}>Refresh one host</button>
@@ -42,6 +43,24 @@ it('refreshes only affected hosts and coalesces identical requests in the same t
   expect(screen.getByTestId('credential-snapshot')).toHaveTextContent('Deploy password');
 });
 afterEach(() => vi.unstubAllGlobals());
+
+it('expires a successful observation on an open page without polling the host', async () => {
+  const updated = host({availability: 'online', status_expires_at: new Date(Date.now() + 300_000).toISOString()});
+  mocked.mockImplementation(async path => path === '/runtime' ? runtime : path === '/hosts' ? [host()] : path === '/hosts/host-a' ? updated : []);
+  render(<App/>);
+  const button = await screen.findByRole('button', {name: 'Refresh one host'});
+  vi.useFakeTimers({toFake: ['Date', 'setTimeout', 'clearTimeout']});
+  try {
+    await act(async () => {fireEvent.click(button);});
+    expect(screen.getByTestId('availability-snapshot')).toHaveTextContent('online');
+    mocked.mockClear();
+    await act(async () => {await vi.advanceTimersByTimeAsync(300_000);});
+    expect(screen.getByTestId('availability-snapshot')).toHaveTextContent('stale');
+    expect(mocked).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 it('keeps the latest hosts and credentials when an earlier refresh finishes later', async () => {
   const olderHosts = deferred<Host[]>(), olderCredentials = deferred<Credential[]>();

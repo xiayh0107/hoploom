@@ -70,7 +70,9 @@ SECTIONS: list[tuple[str, list[Page]]] = [
         "Getting started",
         [
             Page(PKG / "docs/quickstart.md", "quickstart", "Quickstart",
-                 "Ten minutes from install to a managed fleet."),
+                 "From a clean install to a verified SSH login."),
+            Page(PKG / "docs/scenarios.md", "scenarios", "Choose a task",
+                 "Import personal hosts, add a GPU node or connect through a bastion."),
             Page(PKG / "docs/installation.md", "installation", "Installation",
                  "Install with pipx, pip, or from a source checkout."),
             Page(PKG / "docs/dependencies.md", "dependencies", "Dependencies",
@@ -94,6 +96,8 @@ SECTIONS: list[tuple[str, list[Page]]] = [
                  "Built-in service monitors, remote file previewers, and Tier A/B safety."),
             Page(PKG / "docs/ai-agents.md", "ai-agents", "AI agents",
                  "How an agent uses the tool without ever seeing a secret."),
+            Page(PKG / "docs/agent-tasks.md", "agent-tasks", "Six agent tasks",
+                 "CLI and MCP outcomes, permission checks and recovery examples."),
             Page(PKG / "docs/dsh-plugin.md", "dsh-plugin", "DeepSeek Harness",
                  "Install and configure the dsh-hoploom plugin."),
             Page(PKG / "docs/mounting.md", "mounting", "Mounting",
@@ -153,7 +157,7 @@ LINK_RE = re.compile(r'(href=")([^"]+)(")')
 
 
 def rewrite_links(body: str, source: Path) -> str:
-    """Point .md links at their rendered page, or at GitHub when unrendered."""
+    """Link to rendered pages locally and source examples on GitHub."""
 
     def sub(match: re.Match) -> str:
         target = match.group(2)
@@ -162,19 +166,22 @@ def rewrite_links(body: str, source: Path) -> str:
 
         path, _, anchor = target.partition("#")
         anchor = f"#{anchor}" if anchor else ""
-        if not path.endswith(".md"):
+        if not path.endswith((".md", ".py", ".json", ".ts", ".yml")):
             return match.group(0)
 
         resolved = (source.parent / path).resolve()
         page = BY_SOURCE.get(resolved)
         if page:
             return f'{match.group(1)}{page.out_name}{anchor}{match.group(3)}'
-        if resolved.exists():
+        if resolved.is_relative_to(REPO) and resolved.is_file():
             rel = resolved.relative_to(REPO).as_posix()
             return f'{match.group(1)}{BLOB}/{rel}{anchor}{match.group(3)}'
         return match.group(0)
 
     body = LINK_RE.sub(sub, body)
+    # Markdown must also work on GitHub. Site previews should show the images
+    # from the same build, even before the new assets have been published.
+    body = body.replace('src="https://xiayh0107.github.io/hoploom/assets/', 'src="../assets/')
     return prettify_link_text(body)
 
 

@@ -12,11 +12,11 @@ from fastapi.responses import StreamingResponse
 
 from fastapi import APIRouter, Body, Depends, Query, Request, Response
 
-from . import __version__
+from . import __version__, audit, task_results
 from . import api_models as dto
 from .application import ApplicationServices
 from .credential_keys import read_snapshot
-from .db import NotFoundError
+from .db import ConflictError, NotFoundError
 from .local_metadata import LocalKeyBrowser, agent_metadata
 from .ssh_config import SSHConfigError
 from .validation import ValidationError
@@ -58,6 +58,11 @@ def build_router(
             operation = OperationContext(host["id"], timeout, session_id=session_id, canceled=watch.cancel)
             return await run_owned(function, operation, watch)
 
+    def probe_result(result: dict[str, Any], *, observe: bool = False):
+        audit.record_probe(result, actor="web", observe=observe)
+        action = "server.observe" if observe else "server.test"
+        return {**result, "task": task_results.from_result(action, result, [result["alias"]])}
+
     async def remote_batch(request: Request, payload: dto.BulkProbeRequest, session_id: str, *, observe: bool = False):
         from .operations import OperationError
         from .ssh_runner import SSHError
@@ -98,7 +103,7 @@ def build_router(
                                      "message": "Host info collection failed; run diagnose for details" if observe else "Connection check failed; run diagnose for details"})
                 else:
                     raise result
-            return {"results": response}
+            return {"results": [probe_result(row, observe=observe) for row in response]}
 
     def clean_local_metadata(_session=Depends(browser_session)):
         state.clean()
@@ -130,9 +135,52 @@ def build_router(
             "config_problem": getattr(state, "config_problem", None),
         }
 
+    @router.get("/operations", response_model=dto.OperationCounts, tags=["runtime"])
+    def operations(session_data=Depends(browser_session)):
+        return services.operations.session_snapshot(session_data[0])
+
+    @router.get("/heartbeat", response_model=dto.HeartbeatSnapshot, tags=["hosts"])
+    def heartbeat(since: str = Query(default="", max_length=64), policy_cursor: str = Query(default="", max_length=64)):
+        return services.heartbeat.snapshot(since, policy_cursor)
+
+    @router.patch("/heartbeat/policies", response_model=dto.HeartbeatPolicies, tags=["hosts"])
+    def update_heartbeat_policies(payload: dto.HeartbeatPolicyUpdate, _session=Depends(csrf_session)):
+        return services.heartbeat.configure_hosts(
+            payload.host_ids, payload.changes.model_dump(exclude_unset=True),
+            policy_cursor=payload.policy_cursor, actor="web",
+        )
+
+    @router.get("/heartbeat/alerts", response_model=dto.HeartbeatAlerts, tags=["hosts"])
+    def heartbeat_alerts():
+        return services.heartbeat.alerts()
+
+    @router.put("/heartbeat/alerts", response_model=dto.HeartbeatAlerts, tags=["hosts"])
+    def set_heartbeat_alerts(payload: dto.HeartbeatAlertSettings, _session=Depends(csrf_session)):
+        return services.heartbeat.configure_alerts(**payload.model_dump(), actor="web")
+
+    @router.post("/heartbeat/start", response_model=dto.HeartbeatStatus, tags=["hosts"])
+    def start_heartbeat(payload: dto.HeartbeatStart, _session=Depends(csrf_session)):
+        return services.heartbeat.start(**payload.model_dump(), actor="web")
+
+    @router.post("/heartbeat/stop", response_model=dto.HeartbeatStatus, tags=["hosts"])
+    def stop_heartbeat(payload: dto.HeartbeatStop, _session=Depends(csrf_session)):
+        return services.heartbeat.stop(started_at=payload.started_at, actor="web")
+
+    @router.get("/heartbeat/autostart", response_model=dto.HeartbeatAutostartStatus, tags=["hosts"])
+    def heartbeat_autostart():
+        return services.heartbeat_autostart.status()
+
+    @router.put("/heartbeat/autostart", response_model=dto.HeartbeatAutostartStatus, tags=["hosts"])
+    def set_heartbeat_autostart(payload: dto.HeartbeatAutostartUpdate, _session=Depends(csrf_session)):
+        return services.heartbeat_autostart.configure(**payload.model_dump(), actor="web")
+
     @router.get("/hosts", response_model=list[dto.Host], tags=["hosts"])
     def hosts(query: str | None = None, tag: str | None = None):
         return services.hosts.list(query=query, tag=tag)
+
+    @router.put("/hosts/tags", response_model=dto.TagResult, tags=["hosts"])
+    def replace_host_tags(payload: dto.ReplaceHostTags, _session=Depends(csrf_session)):
+        return services.database.replace_server_tags([host.model_dump() for host in payload.hosts], payload.tags)
 
     @router.post("/hosts/test", response_model=dto.BulkTestResult, tags=["diagnostics"])
     async def test_hosts(request: Request, payload: dto.BulkProbeRequest, session_data=Depends(csrf_session)):
@@ -166,7 +214,16 @@ def build_router(
 
     @router.delete("/hosts/{identifier}", response_model=dto.Host, tags=["hosts"])
     def delete_host(identifier: str, _session=Depends(csrf_session)):
-        return services.hosts.delete(identifier)
+        return services.hosts.delete(identifier, actor="web")
+
+    @router.put("/hosts/{identifier}/default", response_model=dto.Host, tags=["hosts"])
+    def default_host(identifier: str, payload: dto.DefaultHostUpdate, _session=Depends(csrf_session)):
+        host = services.hosts.get(identifier)
+        services.hosts.select_target(
+            host["id"] if payload.enabled else None,
+            expected_id=None if payload.enabled else host["id"], actor="web",
+        )
+        return services.hosts.get(host["id"])
 
     @router.put("/hosts/{identifier}/notes", response_model=dto.Host, tags=["hosts"])
     def notes(identifier: str, payload: dto.NotesUpdate, _session=Depends(csrf_session)):
@@ -175,14 +232,16 @@ def build_router(
     @router.post("/hosts/{identifier}/test", response_model=dto.TestResult, tags=["diagnostics"])
     async def test(identifier: str, request: Request, payload: dto.ProbeRequest | None = None, session_data=Depends(csrf_session)):
         timeout = payload.timeout if payload else 8
-        return await remote_read(request, identifier, session_data[0],
-                                 lambda: services.diagnostics.test(identifier, timeout=timeout), timeout=timeout + 7)
+        result = await remote_read(request, identifier, session_data[0],
+                                   lambda: services.diagnostics.test(identifier, timeout=timeout), timeout=timeout + 7)
+        return probe_result(result)
 
     @router.post("/hosts/{identifier}/observe", response_model=dto.TestResult, tags=["diagnostics"])
     async def observe(identifier: str, request: Request, payload: dto.ProbeRequest | None = None, session_data=Depends(csrf_session)):
         timeout = payload.timeout if payload else 8
-        return await remote_read(request, identifier, session_data[0],
-                                 lambda: services.diagnostics.observe(identifier, timeout=timeout), timeout=(timeout + 5) * 6 + 2)
+        result = await remote_read(request, identifier, session_data[0],
+                                   lambda: services.diagnostics.observe(identifier, timeout=timeout), timeout=(timeout + 5) * 6 + 2)
+        return probe_result(result, observe=True)
 
     @router.post("/hosts/{identifier}/diagnose", response_model=dto.Diagnosis, tags=["diagnostics"])
     async def diagnose(identifier: str, request: Request, payload: dto.ProbeRequest | None = None, session_data=Depends(csrf_session)):
@@ -305,13 +364,14 @@ def build_router(
         alias: str | None = None,
         event: list[str] | None = Query(default=None),
         since: str | None = None,
+        outcome: dto.AuditOutcome | None = None,
     ):
         """The local, append-only record of privileged actions, newest first.
 
         Read-only by design: the browser can look at history but never rewrite or
         delete it, and no event contains a secret value.
         """
-        return services.audit.list(limit=limit, alias=alias, events=event, since=since)
+        return services.audit.list(limit=limit, alias=alias, events=event, since=since, result=outcome)
 
     @router.get("/credentials", response_model=list[dto.Credential], tags=["credentials"])
     def credentials():
@@ -628,6 +688,8 @@ def build_router(
     @router.post("/import/apply", response_model=dto.ImportResult, tags=["import"])
     def import_apply(payload: dto.ImportRequest, _session=Depends(csrf_session)):
         preview = services.imports.preview(config=payload.config)
+        if payload.expected_revision is not None and preview["revision"] != payload.expected_revision:
+            raise ConflictError("The import plan changed. Preview again and review the affected hosts.")
         return services.imports.apply(preview, overwrite=payload.overwrite)
 
     @router.post("/auth/master/enroll", response_model=dto.AuthResult, tags=["auth"])

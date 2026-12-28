@@ -2,6 +2,42 @@
 
 ## Unreleased
 
+- Add `--task-json` for six agent workflows and structured outcomes on
+  matching MCP tools and Web checks. Preserve the existing `--json` formats.
+  Commands and transfers require verification after ambiguous failures.
+- Add host actions, saved filters, keyboard shortcuts, atomic tag review,
+  session progress, cancelable checks and narrow layouts. Restoring a file
+  page through history requires an explicit SFTP read.
+- Record explicit host checks without their output. Filter local audit
+  events by result and review a forward with `tunnel close NAME --preview`.
+- Exercise first connection, installer links, pipx removal and large local
+  inventories in the platform matrix. Include a minimal field-only issue form.
+
+- Guide first connections from local `doctor` next steps through SSH import,
+  credential binding and an explicit host check. Preview conflicts and
+  protect Web UI imports against a changed plan.
+- Add per-host heartbeat intervals, failure thresholds and web and desktop
+  notification switches. Use **Heartbeat settings** or `hoploom heartbeat policy`
+  to update up to 64 hosts together, preserving or resetting individual fields.
+  The running worker reschedules checks without changing the monitored hosts.
+- Add opt-in offline and recovery alerts in **Hosts → Heartbeat → Alerts**
+  and `hoploom heartbeat alerts`. Set a default failure threshold and
+  optionally show desktop notifications. SQLite schema 10
+  preserves counters and the latest 50 alert transitions across restarts.
+  Update clients sharing the database before opening it with this version.
+- Add **Start at login** in Hosts and `hoploom heartbeat autostart` on
+  macOS, Linux and Windows. Save per-inventory host selections and schedules
+  separately from the current worker. Login startup defaults to off.
+- Add an opt-in resident `hoploom heartbeat` service with bounded SSH checks,
+  per-host or inventory-wide monitoring, automatic login and trust pauses,
+  and explicit start, status and stop controls. Show live updates in Hosts
+  and expose saved observations and service state through MCP.
+- Add `hoploom env` for local execution environments, a persistent default,
+  conversation-specific host selection and confirmed removal. Allow
+  `--default` or `--session` on checks, diagnosis, connect and exec.
+- Show cached availability and last heartbeat across CLI, Hosts and MCP.
+  Offer alternative hosts after SSH failures without automatic retries.
+  Page large MCP inventories and keep chat selections separate.
 - Add a modular plugin architecture and bounded remote file preview across the
   CLI, local Web UI, MCP server, and `dsh-hoploom` embedded panel
   (SQLite schema 8 -> 9 with `plugins` and `server_plugins`, plus

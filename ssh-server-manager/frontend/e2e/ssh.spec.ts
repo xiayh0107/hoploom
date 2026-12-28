@@ -27,16 +27,18 @@ async function stopFixture(child: ChildProcessWithoutNullStreams) {
   try {await Promise.race([exited, deadline]);} finally {if (timer) clearTimeout(timer);}
 }
 
-const test = base.extend<{loopback: Loopback; ioDelayMs: number}>({
+const test = base.extend<{loopback: Loopback; ioDelayMs: number; largeInventory: boolean}>({
   // Slows the fixture's SFTP server so a transfer lasts long enough to watch and cancel.
   ioDelayMs: [0, {option: true}],
-  loopback: async ({page, ioDelayMs}, use) => {
+  largeInventory: [false, {option: true}],
+  loopback: async ({page, ioDelayMs, largeInventory}, use) => {
     const directory = await mkdtemp(join(tmpdir(), 'ssm-browser-'));
     const launchFile = join(directory, 'launch-url'), readyFile = join(directory, 'ready.json');
     const project = resolve(process.cwd(), '..');
     const python = process.env.SSM_E2E_PYTHON || join(project, '.venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
     const child = spawn(python, [join(project, 'tests/manual/modern_fixture.py'), '--url-file', launchFile,
-      '--ready-file', readyFile, '--stdin-stop', ...(ioDelayMs ? ['--io-delay-ms', String(ioDelayMs)] : [])], {cwd: project, stdio: ['pipe', 'pipe', 'pipe']});
+      '--ready-file', readyFile, '--stdin-stop', ...(largeInventory ? ['--large-inventory'] : []),
+      ...(ioDelayMs ? ['--io-delay-ms', String(ioDelayMs)] : [])], {cwd: project, stdio: ['pipe', 'pipe', 'pipe']});
     let startupError: Error | undefined;
     child.on('error', error => {startupError = error;});
     // Drain output; never attach login URLs, CSRF values or request bodies to artifacts.
@@ -61,6 +63,27 @@ const test = base.extend<{loopback: Loopback; ioDelayMs: number}>({
   },
 });
 
+test.describe('inventory performance', () => {
+  test.use({largeInventory: true});
+  test('500 hosts reach a painted, usable inventory in two seconds', async ({page, loopback}) => {
+    expect(loopback.hosts.direct).toBeTruthy();
+    const times: number[] = [];
+    for (let index = 0; index < 20; index++) {
+      if (index) await page.reload();
+      await expect(page.getByText(/^500 hosts ·/)).toBeVisible();
+      await expect(page.getByRole('button', {name: 'direct', exact: true})).toBeVisible();
+      const elapsed = await page.evaluate(() => new Promise<number>(resolve => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve(performance.now())));
+      }));
+      times.push(Math.round(elapsed));
+    }
+    times.sort((left, right) => left - right);
+    console.log(JSON.stringify({inventory_p50_ms: times[9], inventory_p95_ms: times[18], samples: times.length}));
+    expect(times[18]).toBeLessThanOrEqual(2000);
+    expect(await page.locator('[data-host-id]').count()).toBeLessThan(100);
+  });
+});
+
 async function files(page: Page, loopback: Loopback, alias: string, path = '/') {
   await page.goto(`${loopback.base_url}/#/files/${encodeURIComponent(loopback.hosts[alias])}?path=${encodeURIComponent(path)}`);
   await expect(page.getByRole('heading', {name: alias, exact: true})).toBeVisible();
@@ -78,6 +101,45 @@ async function downloadText(page: Page, name: string) {
   return readFile(filename, 'utf8');
 }
 
+test('a live per-host interval shortens the next wait without restarting or expanding scope', async ({page, loopback}) => {
+  await page.getByRole('checkbox', {name: 'Select direct', exact: true}).check();
+  await page.getByRole('button', {name: 'Heartbeat · Off'}).click();
+  const dialog = page.getByRole('dialog', {name: 'Background heartbeat'});
+  await dialog.getByLabel('Interval (seconds)').fill('60');
+  await dialog.getByRole('button', {name: 'Start heartbeat'}).click();
+  await expect(dialog.getByRole('button', {name: 'Stop heartbeat'})).toBeVisible();
+  await dialog.getByRole('button', {name: 'Alerts', exact: true}).click();
+  await dialog.getByLabel('Consecutive failures').fill('2');
+  await dialog.getByRole('switch', {name: 'Offline and recovery alerts'}).click();
+  await expect(dialog.getByRole('switch', {name: 'Offline and recovery alerts'})).toBeChecked();
+  await expect(dialog.getByRole('switch', {name: 'Desktop notifications'})).not.toBeChecked();
+  await page.keyboard.press('Escape');
+  const row = page.getByRole('row').filter({has: page.getByRole('button', {name: 'direct', exact: true})});
+  await expect(row).toContainText('Online', {timeout: 15_000});
+  const observed = await row.locator('time').getAttribute('datetime');
+  const snapshotUrl = `${loopback.base_url}/api/v1/heartbeat`;
+  const original = await (await page.request.get(snapshotUrl)).json();
+  await page.getByRole('button', {name: 'Heartbeat settings', exact: true}).click();
+  const editor = page.getByRole('dialog', {name: 'Heartbeat settings', exact: true});
+  await editor.getByRole('combobox', {name: 'Heartbeat interval'}).selectOption('custom');
+  await editor.getByLabel('Interval (seconds)').fill('5');
+  await editor.getByRole('button', {name: 'Save changes'}).click();
+  await expect(editor).toHaveCount(0);
+  await expect(row.locator('time')).not.toHaveAttribute('datetime', observed!, {timeout: 15_000});
+  const updated = await (await page.request.get(snapshotUrl)).json();
+  expect(updated.service.started_at).toBe(original.service.started_at);
+  expect(updated.service.interval).toBe(60);
+  expect(updated.policies[loopback.hosts.direct].interval).toBe(5);
+  await page.getByRole('button', {name: 'Heartbeat · 5s'}).click();
+  await dialog.getByRole('button', {name: 'Stop heartbeat'}).click();
+  await expect(dialog.getByRole('button', {name: 'Start heartbeat'})).toBeVisible();
+  const snapshot = await (await page.request.get(`${loopback.base_url}/api/v1/heartbeat`)).json();
+  expect(snapshot.service.running).toBe(false);
+  expect(snapshot.alerts.settings).toEqual({enabled: true, failure_threshold: 2, desktop_enabled: false});
+  expect(snapshot.alerts.recent).toEqual([]);
+  expect(snapshot.changes.map((row: {id: string}) => row.id)).toEqual([loopback.hosts.direct]);
+});
+
 test('real direct, multi-hop and external SSH checks, diagnosis and failure', async ({page, loopback}) => {
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
@@ -88,7 +150,7 @@ test('real direct, multi-hop and external SSH checks, diagnosis and failure', as
     expect(result.ok).toBe(alias !== 'bad-auth');
     if (alias === 'bad-auth') expect(result.error_code).toBe('authentication-failed');
     const row = page.getByRole('row').filter({has: page.getByRole('button', {name: alias, exact: true})});
-    await expect(row).toContainText(alias === 'bad-auth' ? 'authentication failed' : 'OK');
+    await expect(row).toContainText(alias === 'bad-auth' ? 'authentication failed' : 'Online');
   }
   await page.getByRole('button', {name: 'direct', exact: true}).click();
   const details = page.getByRole('dialog', {name: 'Host details direct', exact: true});
@@ -254,8 +316,12 @@ test.describe('slow host transfers', () => {
     await page.getByRole('button', {name: 'Download large-download.bin', exact: true}).click();
     const first = transfers.getByRole('listitem').filter({hasText: 'large-download.bin'});
     await expect(first.getByText(/^Reading on host · \d+%$/)).toBeVisible({timeout: 20_000});
+    const started = Date.now();
     await first.getByRole('button', {name: 'Cancel download large-download.bin', exact: true}).click();
-    await expect(first.getByText('Canceled', {exact: true})).toBeVisible();
+    await expect(first.getByText('Canceled', {exact: true})).toBeVisible({timeout: 2000});
+    const cancelMs = Date.now() - started;
+    console.log(JSON.stringify({download_local_cancel_ms: cancelMs}));
+    expect(cancelMs).toBeLessThanOrEqual(2000);
     // Another window holds one slot for the whole test; the next download
     // gets the slot the cancelled one released, without waiting for it.
     const other = await page.context().newPage();

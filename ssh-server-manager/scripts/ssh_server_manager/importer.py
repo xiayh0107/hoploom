@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -115,6 +117,7 @@ def preview_import(
     config_path = config_path.expanduser().resolve()
     aliases, skipped = _read_config_aliases(config_path, ssh_binary=ssh_binary)
     items: list[dict[str, Any]] = []
+    revisions: list[tuple[str, str]] = []
     errors: list[dict[str, str]] = []
     warnings: list[dict[str, Any]] = []
     for alias in aliases:
@@ -126,6 +129,7 @@ def preview_import(
             except NotFoundError:
                 action = "add"
             else:
+                revisions.append((existing["id"], existing["updated_at"]))
                 comparable = ("hostname", "port", "username", "proxy_jumps")
                 action = "unchanged" if all(existing[key] == candidate[key] for key in comparable) else "conflict"
                 candidate["credential_id"] = existing["credential_id"]
@@ -145,10 +149,14 @@ def preview_import(
             })
         except (ImportError, ValidationError, ValueError) as exc:
             errors.append({"alias": alias, "message": str(exc)})
-    return {
+    preview = {
         "config": str(config_path), "items": items, "skipped_patterns": skipped,
         "errors": errors, "warnings": warnings,
     }
+    # Compare the resolved plan, including Include files and managed row revisions.
+    # Credentials and secret contents are never read for a preview.
+    encoded = json.dumps([preview, revisions], sort_keys=True).encode()
+    return {**preview, "revision": hashlib.sha256(encoded).hexdigest()}
 
 
 def apply_import(

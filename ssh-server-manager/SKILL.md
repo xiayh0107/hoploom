@@ -1,9 +1,16 @@
 ---
 name: hoploom
-description: Connect to saved SSH servers and run remote commands through the bundled `hoploom` CLI, with passwords and keys held in the OS credential vault. Use whenever the user asks to SSH into, connect to, log in to, or run/check something on a server, names a saved host alias, or reports an SSH failure (中文触发：连接/登录服务器、新建/添加/登记服务器、SSH 主机、远程执行命令) — always reach for this BEFORE raw ssh. Replaces ssh/scp/sshpass for managed hosts: hoploom injects vault credentials itself (never ask the user for a password) and applies its managed config, sidestepping ~/.ssh/config gaps and VPN/proxy fake-IP DNS traps that make bare `ssh <alias>` fail. Also use it to transfer files to or from a managed host (上传/下载文件、传文件), to recall a host's saved working directories (常用目录、工作目录), to mount a remote directory locally with sshfs (挂载远程目录), to discover, register, attach, or resolve host-bound Agent Skills (主机专属 Skill、给 Host 绑定 Skill), and to add, import, list, edit, test, or diagnose connection profiles, ProxyJump hosts, and the local web management UI.
+description: Select SSH environments and run remote commands via `hoploom`, keeping secrets in the OS vault. Use for SSH, host selection, connection failures, saved aliases and server tasks (中文触发：连接/登录服务器、新建/添加/登记服务器、SSH 主机、远程执行命令、运行环境、切换宿主机、默认主机、最后心跳) — always reach for this BEFORE raw ssh. Replaces ssh/scp/sshpass for managed hosts: hoploom injects vault credentials itself (never ask the user for a password) and applies its managed config, sidestepping ~/.ssh/config gaps and VPN/proxy fake-IP DNS traps that make bare `ssh <alias>` fail. Also use it to transfer files to or from a managed host (上传/下载文件、传文件), to recall a host's saved working directories (常用目录、工作目录), to mount a remote directory locally with sshfs (挂载远程目录), to discover, register, attach, or resolve host-bound Agent Skills (主机专属 Skill、给 Host 绑定 Skill), and to add, import, list, edit, test, or diagnose connection profiles, ProxyJump hosts, and the local web management UI.
 ---
 
 # Hoploom
+
+When onboarding, match the requested task directly. For personal hosts,
+preview an authorized SSH config import. For a GPU node, identify its alias
+and cluster tag. For a bastion, check the saved jump route before the target.
+Use [examples](docs/scenarios.md) for guidance only, never as real targets.
+Read `doctor --json` → `next_steps` for local fixes. A successful doctor
+does not authorize opening a browser, importing, or testing a server.
 
 If this client can speak MCP but cannot read a Skill, `hoploom mcp serve`
 exposes the local inventory read-only, plus host checks and allowlisted
@@ -54,7 +61,7 @@ still needs to support MCP. Secret entry remains in the human's UI or terminal.
   and `unsupported` as a platform limitation. Installing a local mosh client
   does not install `mosh-server` or change a host firewall. These commands are
   local only and never read the host inventory or vault.
-- Start every host task with `hoploom server list --json` and match the
+- Start host tasks with `hoploom server list --json` (use `env list` for environment inventory) and match the
   user's wording to an alias; users abbreviate aliases or describe hosts in
   other languages.
 - Once the target alias or aliases are known, run `hoploom skill resolve
@@ -78,6 +85,91 @@ still needs to support MCP. Secret entry remains in the human's UI or terminal.
   injection, so it fixes nothing.
 
 `hoploom` is the source of truth for managed SSH hosts. Keep secrets inside the operating-system credential vault and never print, log, or request them in chat.
+
+## Reading a task outcome
+
+For inventory, login checks, execution, transfers, tunnel status and Skill
+resolution, use [minimal task JSON](docs/agent-tasks.md) when raw results are
+unnecessary. Confirm the target and permission for each remote effect. Read
+`task.status`, `error_code` and `next_step` before proposing a retry.
+Never replay an interrupted command or transfer on this or another host
+until the original outcome is known. Only the user handles secrets and
+trust prompts locally. A disabled MCP tool stays disabled.
+
+## Choosing an execution environment
+
+Each saved SSH profile is one environment (运行环境、宿主机、默认主机、切换环境).
+For an environment inventory use one `hoploom env list --json` call in place
+of the full server list. Include `--session NAME` when this chat has a selection.
+Show aliases, default and selected markers, `availability`, and
+`last_heartbeat_at` in the user's time zone when known. A heartbeat records
+the last successful connection. Checks expire after five minutes. Never
+describe an old success as live or call an authentication failure an outage.
+Refresh only the hosts the user asks to check.
+
+For “心跳服务状态” read `hoploom heartbeat status --json` locally. Start
+recurring SSH logins only on an explicit request for ongoing monitoring.
+Use `hoploom heartbeat start --host ALIAS --json` for named hosts, repeating
+`--host` for each. Omitting it includes all current and future profiles.
+Report the scope and default interval once. The worker outlives the conversation
+and UI. Use `hoploom heartbeat stop --json` when asked. Never start it to
+answer a one-time status request. For paused hosts, explain the login or
+trust failure and wait for a verified fix before an authorized manual check.
+MCP reports `heartbeat_running` and cached results. Service controls belong
+in Hosts or the CLI, subject to the client's existing execution policy.
+
+Treat “开机自启” as a separate request to start at user login. Inspect it with
+`hoploom heartbeat autostart status --json`. Only enable it on explicit
+request. For a named host use `hoploom heartbeat autostart enable --host ALIAS --json`.
+Preserve the requested scope and cadence. Use `autostart disable` to remove
+the login item. Report the current worker and the next login separately
+when they differ. Stopping now leaves the login setting unchanged.
+
+For “离线告警” or “恢复通知”, read `hoploom heartbeat alerts status --json`
+before reporting existing incidents. Use
+`hoploom heartbeat alerts enable --failures 3 --json` only when requested,
+substituting the user's threshold.
+Add `--desktop` only for an explicit desktop notification request or to
+preserve an existing desktop preference while adjusting the threshold.
+Desktop messages can show aliases on the lock screen. These commands set
+inventory defaults. `heartbeat alerts disable` keeps history and silences
+hosts following the default. Explicit per-host opt-ins still apply.
+
+For named hosts read `hoploom heartbeat policy --host ALIAS --json`.
+Repeat `--host` only for requested targets. For “只把 gpu01 的心跳调到 10 秒”
+add `--interval 10`. For “这两台连续失败两次就提醒” add
+`--failures 2 --alerts on` to the two-host command. Omit unrelated fields.
+Use `--desktop on` only on explicit opt-in. Use `default` to restore one
+field and `--reset` only to restore all four. Report effective settings and
+whether monitoring is active for those hosts. Saving never starts checks
+or changes their scope. The sidebar and Web UI offer **Heartbeat settings**.
+
+- A named target wins for that task. Otherwise use the user's switch in this
+  chat, then the configured default for an unambiguous remote request. Neither
+  selection authorizes remote work. If the request is ambiguous, ask which host.
+- “Switch to beta” means `hoploom env use beta --json`. Keep the returned
+  non-secret `session` label in this chat only. Supply `--session NAME` on later
+  switches. Report the selected alias without testing or connecting. Resolve
+  `env current --session NAME --json` before acting, check the ID against
+  inventory, discard previous paths and guidance, and resolve skills for the
+  new target. Pass the verified ID explicitly to `exec`. A missing selection
+  or changed login needs a new choice. Never substitute the default silently.
+- “Back to default” clears this chat's override with
+  `hoploom env reset --session NAME --json`. Forget the label. Change the
+  persistent default only on an explicit request with `env default ALIAS` or
+  `env default --clear`. Remove a profile only on explicit authorization for
+  that host after explaining affected bindings, tunnels and selections. Never
+  remove hosts based on stale or failed checks alone.
+- On a failed connection, name the failure and offer a relevant alias from
+  `recovery.candidates` or the inventory. Wait for a choice. A switch by itself
+  never replays a command or transfer. If execution may have started, establish
+  its outcome before considering a new request.
+- MCP clients keep the chosen ID in this conversation and pass `selected_id`
+  to `list_hosts`. Follow `next_offset` using `offset` for a complete inventory.
+  Confirm the hostname, port and username still match before acting. If any of
+  them changed, request a new choice.
+  Use the selected ID explicitly with `host_skills` and allowed remote tools.
+  Persistent changes and removal belong in the local UI or CLI.
 
 ## After installation or first setup
 
@@ -349,7 +441,7 @@ test ALIAS --json` confirms the host from your side.
 - Do not assume the user has read this README, the web UI, or any product
   documentation. Introduce capabilities at the moment they become useful,
   using the user's host names and task language rather than feature names.
-- Answer inventory questions from one `hoploom server list --json` call.
+- Answer general host inventory questions from one `hoploom server list --json` call.
   Lead with a one-line summary (total hosts, how many tested ok, failed,
   untested), then a compact table with only alias, host:port, user, and last
   test status. Keep per-field detail, speculation about causes, and raw JSON
@@ -462,8 +554,12 @@ process is alive on this machine.
 ./scripts/hoploom tunnel add db1-local --server db1 --local 15432:localhost:5432
 ./scripts/hoploom tunnel open db1-local --json
 ./scripts/hoploom tunnel status --json
-./scripts/hoploom tunnel close db1-local
+./scripts/hoploom tunnel close db1-local --preview --json
 ```
+
+Before closing, identify the affected host, forward and active clients'
+interruption from the preview. Once authorized, run
+`./scripts/hoploom tunnel close db1-local --json` and verify status.
 
 Rules that keep this honest:
 

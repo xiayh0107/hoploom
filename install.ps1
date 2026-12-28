@@ -7,6 +7,11 @@
 # Overrides: $env:SSM_REPO_URL, $env:SSM_INSTALL_DIR, $env:SSM_SKILLS_DIRS (';'-separated),
 # $env:SSM_VERSION (published version), $env:SSM_INSTALL_SOURCE=1 (source build).
 $ErrorActionPreference = "Stop"
+function Write-HoploomDiagnosticsHint {
+    Write-Host "For help, share only the OS, Python and Hoploom versions, install method, failed step and error code."
+    Write-Host "Omit secrets, launch links, cookies, config files and full output."
+}
+Write-HoploomDiagnosticsHint
 
 $SourceDirName = "ssh-server-manager"
 $RepoUrl = if ($env:SSM_REPO_URL) { $env:SSM_REPO_URL } else { "https://github.com/xiayh0107/hoploom.git" }
@@ -76,12 +81,14 @@ Write-Host ""
 Write-Host "Running hoploom doctor ..."
 & $Launcher doctor
 if ($LASTEXITCODE -ne 0) {
-    Write-Host "doctor reported failed required checks above - see $Source\docs\installation.md"
+    Write-Host "Check hoploom doctor --json for next_steps and see $Source\docs\installation.md"
     exit 1
 }
 
 Write-Host ""
 Write-Host "Hoploom is installed and the required local health checks passed."
+Write-Host "First connection guide at $Source\docs\quickstart.md"
+Write-Host "Open the local Web UI with hoploom ui, or check this installation with hoploom doctor --json."
 Write-Host ""
 Write-Host "If you are an AI agent running this installer, do not stop here:"
 Write-Host "  1. Run: $Launcher server list --json"

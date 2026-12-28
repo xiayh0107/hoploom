@@ -42,6 +42,7 @@ from paramiko.sftp import CMD_EXTENDED, CMD_INIT, CMD_VERSION
 
 from ssh_server_manager import application, webapp
 from ssh_server_manager.db import Database
+from ssh_server_manager.heartbeat import HeartbeatService
 from ssh_server_manager.remote_files import METADATA_PREFIX, METADATA_SCRIPT
 from ssh_server_manager.runtime import LocalRuntime
 from ssh_server_manager.service import CredentialService, SkillService
@@ -475,6 +476,7 @@ def fixture_environment():
             "SSM_MANAGED_SSH_CONFIG": str(root / "managed.conf"), "SSM_ORIGINAL_SSH_CONFIG": str(original),
         }))
         database = Database(root / "data" / "manager.db")
+        stack.callback(HeartbeatService(database).stop)
         vault = MemoryVault()
         stack.enter_context(patch.object(webapp, "get_vault", return_value=vault))
         stack.enter_context(patch("ssh_server_manager.vault.get_vault", return_value=vault))
@@ -500,6 +502,13 @@ def fixture_environment():
                "servers": servers, "hosts": hosts, "max_web_transfer_bytes": webapp.MAX_WEB_TRANSFER_BYTES}
 
 
+def seed_inventory(database: Database, size: int = 500) -> None:
+    """Fill the existing disposable inventory without provisioning more SSH servers."""
+    for index in range(len(database.list_servers()), size):
+        database.create_server(alias=f"node-{index:04d}", hostname="127.0.0.1", port=1,
+                               username="fixture", tags=["sample", f"team-{index % 8}"])
+
+
 def slow_transfers(remote: Path, delay: float) -> None:
     write, read = paramiko.SFTPHandle.write, paramiko.SFTPHandle.read
 
@@ -520,6 +529,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--url-file", required=True, type=Path)
     parser.add_argument("--ready-file", required=True, type=Path)
+    parser.add_argument("--large-inventory", action="store_true", help="Include 500 host profiles")
     parser.add_argument("--stdin-stop", action="store_true", help="Stop cleanly on stdin 'stop' or EOF, including Windows")
     parser.add_argument("--io-delay-ms", type=float, default=0,
                         help="Delay each SFTP read/write and add a 24 MiB file, so transfers last long enough to cancel")
@@ -536,6 +546,8 @@ def main(argv=None):
             stopped.set()
         threading.Thread(target=watch_stdin, daemon=True).start()
     with fixture_environment() as fixture:
+        if args.large_inventory:
+            seed_inventory(fixture["database"])
         if args.io_delay_ms > 0:
             slow_transfers(fixture["remote"], args.io_delay_ms / 1000)
         runtime = LocalRuntime(fixture["database"], app_factory=webapp.create_app)

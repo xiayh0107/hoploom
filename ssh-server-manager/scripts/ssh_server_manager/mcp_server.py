@@ -30,7 +30,10 @@ import json
 import sys
 from typing import Any, Callable, Iterable, TextIO
 
-from . import __version__, audit
+from . import __version__, audit, task_results
+from .operations import OperationError
+from .ssh_runner import SSHError
+from .vault import VaultError
 from .application import ApplicationServices
 from .db import Database, DatabaseError
 from .paths import managed_ssh_config_path
@@ -49,6 +52,21 @@ class ToolError(Exception):
     """A tool call failed; reported to the model, not to stderr."""
 
 
+class ToolDenied(ToolError):
+    """The tool or command has not been authorized."""
+
+
+def _task_context(params: Any) -> tuple[str | None, list[str]]:
+    if not isinstance(params, dict):
+        return None, []
+    name, arguments = str(params.get("name")), params.get("arguments")
+    action = task_results.MCP_ACTIONS.get(name)
+    if not isinstance(arguments, dict) or name == "list_hosts":
+        return action, []
+    hosts = arguments.get("hosts") if name == "host_skills" else [arguments.get("host")]
+    return action, hosts if isinstance(hosts, list) else []
+
+
 # --- tool definitions -------------------------------------------------------------
 
 
@@ -57,14 +75,18 @@ READ_TOOLS: list[dict[str, Any]] = [
         "name": "list_hosts",
         "description": (
             "List managed SSH hosts from local metadata: alias, hostname, port, "
-            "username, tags, notes, ProxyJump hops and the last check result. "
-            "Contacts no host and reads no secret."
+            "username, tags, notes, ProxyJump, default, cached availability and last successful "
+            "heartbeat. Pass selected_id from this chat to switch or confirm its target, "
+            "then use the ID explicitly and resolve host_skills again. Follow next_offset "
+            "for more hosts. Contacts no host and changes no saved preference."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "query": {"type": "string", "description": "case-insensitive filter"},
                 "tag": {"type": "string", "description": "only hosts with this tag"},
+                "selected_id": {"type": "string", "minLength": 1, "description": "Host ID for this conversation only"},
+                "offset": {"type": "integer", "minimum": 0},
             },
             "additionalProperties": False,
         },
@@ -174,8 +196,8 @@ REMOTE_TOOLS: list[dict[str, Any]] = [
     {
         "name": "test_host",
         "description": (
-            "Run the SSH connectivity and remote-system check for one host. This "
-            "contacts the host; it cannot reveal a secret."
+            "Check SSH for one confirmed, authorized target. This signs in remotely. "
+            "Read task.next_step on failure and verify trust before another attempt."
         ),
         "inputSchema": {
             "type": "object",
@@ -232,7 +254,8 @@ EXEC_TOOL: dict[str, Any] = {
     "description": (
         "Run one command on a host with argument-per-item quoting (no local "
         "shell). Disabled unless the server was started with --allow-exec and the "
-        "command matches an allowed pattern."
+        "command matches an allowed pattern. Confirm target and authorization first. "
+        "Verify the remote outcome after interruption before considering another run."
     ),
     "inputSchema": {
         "type": "object",
@@ -325,19 +348,30 @@ class McpServer:
                 if is_notification:
                     return None
                 return _error(request_id, -32601, f"method not found: {method}")
-        except ToolError as exc:
+        except (ToolError, ValidationError, DatabaseError, PluginError, OperationError, SSHError, VaultError) as exc:
             if is_notification:
                 return None
-            return _error(request_id, -32602, str(exc))
-        except (ValidationError, DatabaseError, PluginError) as exc:
-            if is_notification:
-                return None
-            return _error(request_id, -32602, str(exc))
+            local = isinstance(exc, (OperationError, SSHError, VaultError))
+            action, targets = _task_context(message.get("params")) if method == "tools/call" else (None, [])
+            # Database and validation exceptions can contain client-supplied
+            # identifiers or local paths. Task clients have typed recovery.
+            safe = isinstance(exc, ToolError) or (not action and not local)
+            response = _error(request_id, -32603 if local else -32602,
+                              str(exc) if safe else "Task could not finish")
+            if action:
+                code = "permission-required" if isinstance(exc, ToolDenied) else (
+                    "invalid-input" if isinstance(exc, ToolError) else task_results.exception_code(exc))
+                response["error"]["data"] = {"task": task_results.task(action, targets, code=code)}
+            return response
         except Exception as exc:  # noqa: BLE001 - a server must not die on one call
-            print(f"mcp: internal error in {method}: {exc}", file=sys.stderr)
+            print(f"mcp: internal error ({type(exc).__name__})", file=sys.stderr)
             if is_notification:
                 return None
-            return _error(request_id, -32603, "internal error")
+            response = _error(request_id, -32603, "internal error")
+            action, targets = _task_context(message.get("params")) if method == "tools/call" else (None, [])
+            if action:
+                response["error"]["data"] = {"task": task_results.task(action, targets, code="operation-failed")}
+            return response
         if is_notification:
             return None
         return {"jsonrpc": "2.0", "id": request_id, "result": result}
@@ -359,7 +393,11 @@ class McpServer:
             "instructions": (
                 "Local SSH inventory for this machine. Tools are read-only unless the "
                 "server was started with --allow-remote or --allow-exec. There is no "
-                "way to reveal a stored secret through this server."
+                "way to reveal a stored secret through this server. Keep selected_id in this "
+                "conversation only. If the selected hostname, port or username changes, "
+                "ask the user to choose again. A default is a suggestion, never authorization. After a "
+                "connection failure ask the user to choose a host. Inspect task.status and "
+                "task.next_step. Confirm authorization before login. Never replay a command or transfer."
             ),
         }
 
@@ -376,12 +414,22 @@ class McpServer:
             raise ToolError("tool arguments must be an object")
         handler = self._handlers().get(str(name))
         if handler is None:
-            raise ToolError(f"unknown or disabled tool: {name}")
+            raise ToolDenied("unknown or disabled tool")
         payload = handler(arguments)
+        action, targets = _task_context(params)
+        if action:
+            payload = {**payload, "task": task_results.from_result(action, payload, targets)}
         text = json.dumps(payload, ensure_ascii=False, indent=2, default=str)
         if len(text.encode("utf-8")) > MAX_TEXT_RESULT_BYTES:
-            text = text.encode("utf-8")[:MAX_TEXT_RESULT_BYTES].decode("utf-8", "ignore")
-            text += "\n… truncated"
+            # Slicing JSON made status and recovery impossible to parse. The call
+            # may already have run, so preserve its outcome without replaying it.
+            compact = {"ok": bool(payload.get("ok", True)), "truncated": True, "result_error": "result-too-large"}
+            if action:
+                compact["task"] = payload["task"]
+            text = json.dumps(compact)
+            if len(text.encode("utf-8")) > MAX_TEXT_RESULT_BYTES:
+                compact.pop("task", None)
+                text = json.dumps(compact)
         return {"content": [{"type": "text", "text": text}], "isError": False}
 
     def _handlers(self) -> dict[str, Callable[[dict[str, Any]], Any]]:
@@ -408,7 +456,13 @@ class McpServer:
     def _host_summary(host: dict[str, Any]) -> dict[str, Any]:
         """Only what an agent needs to choose a host; never credential material."""
         return {
+            "id": host["id"],
             "alias": host["alias"],
+            "is_default": host["is_default"],
+            "availability": host["availability"],
+            "last_heartbeat_at": host["last_heartbeat_at"],
+            "status_expires_at": host["status_expires_at"],
+            "last_test_error_code": host.get("last_test_error_code"),
             "hostname": host["hostname"],
             "port": host["port"],
             "username": host["username"],
@@ -424,11 +478,37 @@ class McpServer:
         }
 
     def _list_hosts(self, arguments: dict[str, Any]) -> Any:
+        offset = arguments.get("offset", 0)
+        if type(offset) is not int or offset < 0:
+            raise ToolError("'offset' must be a nonnegative integer")
+        selected = arguments.get("selected_id")
+        if "selected_id" in arguments and (not isinstance(selected, str) or not selected.strip()):
+            raise ToolError("'selected_id' must be a saved host ID")
         hosts = self.services.hosts.list(
             query=_string_or_none(arguments.get("query")),
             tag=_string_or_none(arguments.get("tag")),
         )
-        return {"ok": True, "count": len(hosts), "hosts": [self._host_summary(h) for h in hosts]}
+        # A server may serve unrelated conversations. Keep the override entirely
+        # in the call, and never fall back when the chosen ID disappeared.
+        target = next((h for h in hosts if (h["id"] == selected if selected else h["is_default"])), None)
+        if selected and not target:
+            raise ToolError("Selected host is missing from this inventory. List hosts and choose again.")
+        # Leave space for the envelope and the extra indentation of array items.
+        # The generic text truncation would otherwise produce invalid JSON.
+        page = []
+        remaining = MAX_TEXT_RESULT_BYTES - 1024
+        for host in hosts[offset:]:
+            summary = self._host_summary(host)
+            encoded = json.dumps(summary, ensure_ascii=False, indent=2).encode("utf-8")
+            remaining -= len(encoded) + 4 * (encoded.count(b"\n") + 1) + 2
+            if remaining < 0 and page:
+                break
+            page.append(summary)
+        end = offset + len(page)
+        return {"ok": True, "count": len(hosts), "hosts": page,
+                "heartbeat_running": self.services.heartbeat.status()["running"],
+                "selected_id": target["id"] if target else None,
+                "next_offset": end if end < len(hosts) else None}
 
     def _host_route(self, arguments: dict[str, Any]) -> Any:
         return self.services.hosts.route(_required_host(arguments))
@@ -545,8 +625,8 @@ class McpServer:
     def _test_host(self, arguments: dict[str, Any]) -> Any:
         host = _required_host(arguments)
         timeout = _bounded_int(arguments.get("timeout"), default=10, maximum=60)
-        audit.record("mcp_test", actor="mcp", host=host)
         result = self.services.diagnostics.test(host, timeout=timeout)
+        audit.record_probe(result, actor="mcp")
         # A check result describes reachability, never credentials.
         return {
             "ok": bool(result.get("ok")),
@@ -554,6 +634,7 @@ class McpServer:
             "latency_ms": result.get("latency_ms"),
             "error_code": result.get("error_code"),
             "message": result.get("message"),
+            **self.services.hosts.recovery(result),
         }
 
     def _run_command(self, arguments: dict[str, Any]) -> Any:
@@ -564,7 +645,7 @@ class McpServer:
         ):
             raise ToolError("command must be a non-empty array of strings")
         if not self.policy.command_allowed(command):
-            raise ToolError(
+            raise ToolDenied(
                 "this command is not on the allowlist; start the server with "
                 "--allow-command PATTERN covering it"
             )
@@ -580,6 +661,7 @@ class McpServer:
             "stdout": result.get("stdout"),
             "stderr": result.get("stderr"),
             "error_code": result.get("error_code"),
+            **self.services.hosts.recovery(result),
         }
 
 

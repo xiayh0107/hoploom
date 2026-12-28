@@ -6,6 +6,16 @@ Manage SSH hosts, credentials, remote access, and host-specific agent context fr
 
 [Website](https://xiayh0107.github.io/hoploom/) · [Documentation](ssh-server-manager/docs/) · [Product README](ssh-server-manager/README.md) · [简体中文](ssh-server-manager/README.zh-CN.md)
 
+[Choose a task](ssh-server-manager/docs/scenarios.md) to import personal hosts,
+add a GPU node or connect through a bastion. Start with
+[installation](ssh-server-manager/docs/installation.md) and a
+[first SSH check](ssh-server-manager/docs/quickstart.md). See the
+[Agent guide](ssh-server-manager/docs/ai-agents.md) and [security model](ssh-server-manager/docs/security.md)
+before delegating a remote operation.
+
+[Six CLI and MCP tasks](ssh-server-manager/docs/agent-tasks.md) pair runnable
+commands with JSON outcomes and next steps for failed requests.
+
 Previously **SSH Server Manager** / `servers-connect`. Existing `serverctl`
 commands remain compatible; follow the [upgrade guide](ssh-server-manager/docs/migration.md)
 to migrate an existing installation without changing its data or vault entries.
@@ -161,6 +171,26 @@ hoploom path resolve gpu01 --json
 ```
 
 Connection failures are classified — authentication failure, untrusted host key, timeout, DNS failure, and more — so an agent can branch on structured results instead of parsing prose.
+
+Use [execution environments](ssh-server-manager/docs/cli.md#execution-environments)
+to keep conversations independent. `hoploom env list` shows saved hosts and
+their last successful connections. `hoploom env default web1` sets a local
+default. `hoploom env use gpu01 --session build-42` switches just that
+conversation. A failed connection offers alternatives and leaves the choice
+to the user.
+
+For [background monitoring](ssh-server-manager/docs/cli.md#background-heartbeats),
+run `hoploom heartbeat start --host gpu01`. Omit `--host` to include every
+saved host and future additions. The Hosts view shows the results live.
+`hoploom heartbeat stop` stops the worker independently of the browser.
+Use **Hosts → Heartbeat → Start at login** or
+`hoploom heartbeat autostart enable --host gpu01` for
+[login startup](ssh-server-manager/docs/cli.md#start-at-login) on macOS, Linux and Windows.
+**Hosts → Heartbeat → Alerts** sets the default number of consecutive failures
+before an [offline alert](ssh-server-manager/docs/cli.md#offline-and-recovery-alerts).
+Select up to 64 hosts and choose **Heartbeat settings** to customize check
+intervals, failure thresholds, web alerts and desktop notifications.
+Preview each host before applying a [batch update](ssh-server-manager/docs/web-ui.md#heartbeat-settings-for-selected-hosts).
 
 ### One-line Agent Skill deployment
 

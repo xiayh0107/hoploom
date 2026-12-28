@@ -44,6 +44,89 @@ The local flag permits uncommitted assets while still requiring byte-for-byte
 agreement with a fresh build. The normal check requires the assets to have no
 Git changes; run it again after committing. Do not hand-edit hashed build files.
 
+## First connection lab
+
+Use a development environment with test dependencies, OpenSSH and an OS
+credential backend. No real host or secret is needed. To include installation,
+point the lab at one local wheel from the current build.
+
+```bash
+.venv/bin/python tests/manual/first_success.py
+.venv/bin/python tests/manual/first_success.py --wheel dist/*.whl
+```
+
+On Windows use the full wheel filename. The driver is the project's test
+Python. The second command creates an empty virtual environment, installs the
+wheel and runs its own CLI in a temporary working directory. Both commands
+use six disposable SSH endpoints from [Choose a task](scenarios.md). Each
+server accepts only its fixture identity. Hosts are pinned before the first
+login. A deliberately missing pin must block login. Restoring the pin must
+recover it. A changed alias must be skipped without overwrite. Removing
+the tools from the child process's PATH must fail doctor with a repair plan.
+The driver also verifies SFTP upload and download byte for byte.
+
+The JSON report contains OS, Python and package versions, installation method,
+host count, stage durations, safe failure categories and the sum of command
+times through the first successful test. Fixture generation and human reading
+time are excluded. Reports stay local. The
+[manual protocol and results](../tests/manual/first-success.md) track human
+completion separately.
+
+## Repeatable task gates
+
+Work in an isolated checkout with test dependencies and a local wheel.
+Use the actual wheel filename on Windows. The installer test requires
+Git, pipx, and the pinned Rust toolchain. On headless Linux use
+`dbus-run-session --` with Secret Service available for each command.
+
+```sh
+.venv/bin/python -m pytest tests/test_agent_tasks.py tests/test_webapp_security.py
+.venv/bin/python tests/manual/distribution_smoke.py dist/*.whl
+.venv/bin/python tests/manual/performance.py
+npm run e2e --prefix frontend -- --project=smoke
+npm run e2e --prefix frontend -- --project=ssh
+```
+
+The distribution check copies the tracked public product and one-line
+installers into a temporary tree. It exercises the local source installer,
+both CLI names, a private pipx installation of the candidate wheel, removal,
+reinstallation and reading the saved profile with the legacy alias. Real
+packaging and published 0.8.0 upgrade checks are separate gates below.
+
+The benchmark warms local service reads five times, then records 100
+samples with 500 profiles. Other operations use one warmup and 20 samples
+by default. Report nearest-rank p50 and p95 separately for a fresh doctor
+process, direct SSH check, bounded 5,005-entry SFTP-compatible listing and
+verified 256 KiB download. Reuse follows the normal per-platform policy.
+The SSH browser project measures 20 navigations on the packaged UI, ending
+two animation frames after the 500-host summary and first actionable host
+are visible. It times local cancellation of a throttled real download
+separately. The thresholds are 300 ms for inventory p95, 2 s for browser p95
+and 2 s for local cancellation. CI uses five transport samples for speed.
+
+The scheduler admits 8 operations, 2 per host, 4 bulk probes and 2 transfers
+with 64 waiting slots. A deadline includes time spent in the queue. Canceling
+one request signals only its work. A hover waits 260 ms, runs one probe at a
+time and reuses a successful observation for 60 s or backs off for 30 s on
+failure. Explicit checks bypass hover cooldown. A folder read has a 45 s
+client deadline. Inactive requests are aborted and late results discarded.
+Failed reads and transfers require a user retry. Never retry a write on a
+timer. See [cache invalidation](web-ui.md#files-and-saved-directories).
+
+### Page checks
+
+| Page | Required observation |
+| --- | --- |
+| Hosts | Create by keyboard, enter tags, use filters and open the expected host. Verify failure recovery retains the target. |
+| Tags | Review all affected aliases, save once and check that a stale selection rolls back. |
+| Files | Read a selected directory, download by keyboard, confirm overwrite, cancel, check that navigation never repeats a transfer. |
+| Credentials | Open metadata without probing, review affected bindings and test focus and Escape. Keep all reveal captures disabled. |
+| Audit and Ports | Scope to a host, select a result with the keyboard and review a forward without opening or closing it. |
+
+Run at desktop and 390 px widths. Check that names, state labels and primary
+actions fit without horizontal scrolling. The mock suite covers keyboard
+navigation and the SSH project checks the real transport independently.
+
 ## Browser and real SSH/SFTP acceptance
 
 Install the test extra and Chromium before running the browser projects:
@@ -161,7 +244,7 @@ wheel, then checks dependency consistency. Worker
 interpreters run in isolated mode and assert that the package comes from the
 temporary virtual environment. Every original column, row, ID, association and
 timestamp is compared exactly. The check also
-requires schema 8, correct last-success migration, nullable observation/key
+requires schema 10, correct last-success migration, nullable observation/key
 metadata defaults, initial credential revisions, empty new history tables,
 working master-password verification, SQLite integrity, and unchanged data
 after repeated startup.
@@ -182,7 +265,8 @@ commit being released.
 | Job | Environment | Checks |
 |---|---|---|
 | `cross-platform` | macOS, Ubuntu Linux, Windows; Python 3.10 and 3.13 | Backend tests, API/type freshness, TypeScript/component checks, reproducible UI build, wheel and sdist installation |
-| Upgrade smoke | macOS, Ubuntu Linux, Windows within `cross-platform`; Python 3.13 | Published 0.8.0 schema 5 to candidate schema 8, including distribution rename |
+| Distribution smoke | macOS, Ubuntu Linux, Windows within `cross-platform`, Python 3.13 | Local shell or PowerShell installer, pipx lifecycle, first SSH and SFTP, service performance |
+| Upgrade smoke | Same matrix, Python 3.13 | Published 0.8.0 schema 5 to candidate schema 10, including distribution rename |
 | `browser-topology` | Ubuntu Linux; Python 3.13 | Six-view Chromium smoke and isolated real SSH/SFTP browser topology |
 
 Browser tests use the normal one-use launch-file flow, with no authentication
@@ -193,3 +277,24 @@ request-body logging or attach private launch files, browser cookies, CSRF
 values, credential input, reveal results or test database snapshots to reports.
 Screenshots for documentation should use synthetic metadata and blank secret
 fields. Never use a real user's workspace to create release screenshots.
+
+## Release and documentation checklist
+
+1. Check the package version in `pyproject.toml`, `__init__.py` and the
+   website footer together. Check the separately versioned dsh package
+   and lockfile. Keep unreleased changes in both changelogs until release.
+2. Recreate the API and UI assets, run the full suite, compare contracts
+   and check the initial 150 KiB and total 250 KiB gzip limits. Verify
+   the [Agent examples](agent-tasks.md) against their golden tasks.
+3. Run the installer, packaging, upgrade and browser gates above on each
+   applicable platform. Record host counts, p50/p95 and any failed stage.
+   Mark native login startup separately from simulated registration tests.
+4. Inspect both README languages, the Skill, CLI, Web UI, MCP, dsh and
+   security pages. Build the site with `python website/build.py` from the
+   repository root. Follow local links and check narrow and desktop layouts.
+   Refresh the six 1440 px product images only from the synthetic smoke
+   project after checking every frame for private fields.
+5. Recheck agent setup, first login, rollback and the public issue form
+   from the task index. Run `git diff --check`. Keep the change log and
+   evidence with the [optimization plan](optimization-roadmap.zh-CN.md).
+   Use the [packaging guide](packaging.md) for distribution after approval.

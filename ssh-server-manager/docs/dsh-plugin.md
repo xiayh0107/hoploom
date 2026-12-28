@@ -22,7 +22,7 @@ use its Plugins page while it is open.
 Click **Hoploom** in the sidebar, or choose it on the right sidebar's start page.
 It opens in the right sidebar and keeps the conversation and its draft in view;
 the panel's fullscreen control gives it the whole window when needed. Hoploom
-shows in place only when no Session is on screen. The plugin prepares its bundled Hoploom 0.12.0
+shows in place only when no Session is on screen. Plugin 0.3.1 prepares its bundled Hoploom 0.12.1
 and private Python runtime in the background. MCP tools can also reuse a compatible
 existing install; the UI always uses the bundled version and the same state directories.
 The first preparation needs internet access and may take a few minutes. The panel
@@ -78,6 +78,28 @@ The seven default tools are `list_hosts`, `host_route`, `saved_paths`,
 `host_skills`, `resolve_plugins`, `list_tunnels` and `runtime_capabilities`,
 all under `mcp__hoploom__`.
 They query local metadata, without testing remote reachability.
+When the backend returns host IDs, `list_hosts` accepts a conversation's
+`selected_id` and returns cached availability, last heartbeat and default
+markers. Follow `next_offset` to read additional pages. Switching requires
+fresh host guidance and an explicit target on each permitted remote call.
+The sidebar's host details handle saved default changes and host removal.
+On backends with heartbeat support, the Hosts toolbar starts and stops
+[background SSH checks](cli.md#background-heartbeats) for selected or all
+hosts. The worker runs independently of the sidebar. MCP reads the local
+`heartbeat_running` flag and saved observations without starting checks.
+When supported, **Start at login** in the heartbeat dialog saves a separate
+login schedule for this user's inventory. Disable it before removing the
+plugin-managed runtime if it supplies the registered Python installation.
+Under **Heartbeat → Alerts** the embedded view can adjust the default
+failure threshold and opt in to desktop notifications. On compatible backends
+select up to 64 hosts and open [Heartbeat settings](web-ui.md#heartbeat-settings-for-selected-hosts)
+to customize intervals, thresholds and notifications. **Keep current** leaves
+each host's existing value in place. **Default** follows the worker or inventory.
+The worker delivers local notifications independently of the
+sidebar. Use a schema 10 compatible backend across clients sharing this database.
+After a failure the agent offers other hosts and waits for a choice without
+replaying the command.
+
 `hoploom_setup` provides `action=status`, `prepare` and `cancel`, including when
 the MCP backend is unavailable. Agents should report progress once, without
 busy polling, and retry or cancel when asked.
@@ -115,6 +137,26 @@ commands, and allowing an interpreter permits its programs. Enabled tools
 still require task authorization. Agents select targets, resolve their host
 skills, and must never bypass disabled tools with raw SSH or another shell.
 Host-key trust remains a human decision.
+
+## Client compatibility and rollback
+
+| Client | Compatible setup | Revert a client change |
+| --- | --- | --- |
+| dsh-hoploom 0.3.1 | Node ^22.19 or 24+, dsh 0.2.1-rc.5 through 0.2.x. Declared checks cover 0.2.1-rc.5 and 0.2.2-rc.1. | Quit dsh, use the profile's Plugins page to remove the changed package, then add the previously verified local tarball. Restart the profile. |
+| dsh-hoploom 0.2.0 | dsh 0.2.1-rc.5 only | Restore a matching pair. Keep version checks enabled. |
+| Local Skill clients | Python 3.10+, [Skill installer](installation.md), `hoploom` or its `serverctl` alias | Restore both the matching Skill and launcher. Verify with `doctor`. |
+| Other MCP clients | [stdio or authenticated loopback HTTP](ai-agents.md#as-an-mcp-server-optional) and a backend exposing `mcp serve` | Restore the previous client configuration, reconnect and rediscover tools with remote actions disabled. |
+
+New [task metadata](agent-tasks.md) and heartbeat policies require a backend
+with those features. Check the installed command's help and discovered tools
+before relying on them. A missing remote tool stays disabled. Older clients
+can read the original response fields.
+
+Before switching versions, stop active transfers, the heartbeat service and
+the Web UI. Keep a private [pre-upgrade database backup](installation.md#upgrades-and-database-backups).
+Never point an older backend at a newer schema. Use the matching backup
+and check vault references on that device. Removing a plugin leaves local
+data and the managed runtime in place.
 
 ## Recovery
 

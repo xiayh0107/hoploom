@@ -269,7 +269,9 @@ def test_oversized_results_are_truncated(database, monkeypatch):
     monkeypatch.setattr(mcp_server, "MAX_TEXT_RESULT_BYTES", 120)
     server = mcp_server.McpServer(database)
     response = call(server, "tools/call", {"name": "list_hosts", "arguments": {}})
-    assert response["result"]["content"][0]["text"].endswith("… truncated")
+    text = response["result"]["content"][0]["text"]
+    assert len(text.encode()) <= mcp_server.MAX_TEXT_RESULT_BYTES
+    assert json.loads(text) == {"ok": True, "truncated": True, "result_error": "result-too-large"}
 
 
 # --- HTTP transport ---------------------------------------------------------------
@@ -496,3 +498,62 @@ def test_mcp_resolve_plugins_is_local_and_preview_invoke_enforce_policy(database
     )
     assert preview["ok"] is True
     assert any(b["kind"] == "code" and "hello mcp" in b["text"] for b in preview["blocks"])
+
+
+def test_chat_selection_is_stateless_and_cannot_change_the_default(database):
+    server = mcp_server.McpServer(database)
+    default = database.set_execution_target("web1")
+    other = database.get_server("db1")
+
+    def listing(**args):
+        return call(server, "tools/call", {"name": "list_hosts", "arguments": args})
+
+    assert tool_result(listing())["selected_id"] == default["id"]
+    selected = tool_result(listing(selected_id=other["id"]))
+    assert selected["selected_id"] == other["id"]
+    assert all(host["availability"] == "unknown" and not host["last_heartbeat_at"] for host in selected["hosts"])
+    assert [host["alias"] for host in selected["hosts"] if host["is_default"]] == ["web1"]
+    assert tool_result(listing())["selected_id"] == default["id"]
+    database.delete_server("db1")
+    for value in ("", None, other["id"]):
+        assert listing(selected_id=value)["error"]["code"] == -32602
+    assert database.execution_target()["id"] == default["id"]
+
+
+def test_mcp_large_inventory_is_complete_json_across_pages(database):
+    with database.transaction() as connection:
+        connection.executemany(
+            """INSERT INTO servers(id,alias,hostname,username,port,created_at,updated_at,notes)
+               VALUES (?,?, 'box.invalid', 'tester', 22, '2026-01-01', '2026-01-01', ?)""",
+            [(str(i), f"host-{i}", "模拟" * 60) for i in range(500)],
+        )
+    server = mcp_server.McpServer(database)
+    offset, ids = 0, []
+    while offset is not None:
+        page = tool_result(call(server, "tools/call", {"name": "list_hosts", "arguments": {"offset": offset}}))
+        assert page["count"] == 502 and page["hosts"]
+        ids.extend(host["id"] for host in page["hosts"])
+        assert page["next_offset"] is None or page["next_offset"] == len(ids) > offset
+        offset = page["next_offset"]
+    assert ids == [host["id"] for host in database.list_servers()]
+
+
+def test_mcp_failure_offers_local_candidates_without_running_on_them(database, monkeypatch):
+    server = mcp_server.McpServer(database, policy=mcp_server.Policy(allow_remote=True, allow_exec=True, allow_commands=["uptime"]))
+    attempts = []
+
+    def fail(host, *_args, **_options):
+        attempts.append(host)
+        return {"alias": host, "ok": False, "error_code": "timeout", "latency_ms": 20, "returncode": 255}
+
+    monkeypatch.setattr(server.services.diagnostics, "test", fail)
+    monkeypatch.setattr(server.services.connections, "execute", fail)
+    for tool in ("test_host", "run_command"):
+        args = {"host": "db1"}
+        if tool == "run_command":
+            args["command"] = ["uptime"]
+        result = tool_result(call(server, "tools/call", {"name": tool, "arguments": args}))
+        assert result["recovery"]["action"] == "choose_host"
+        assert [item["alias"] for item in result["recovery"]["candidates"]] == ["web1"]
+        assert "primary" not in json.dumps(result["recovery"])
+    assert attempts == ["db1", "db1"]

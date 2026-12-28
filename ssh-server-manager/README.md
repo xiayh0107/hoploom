@@ -5,6 +5,10 @@ One CLI (`hoploom`) and a loopback-only web UI to add, import, test, and
 connect to your servers — with every password and passphrase stored in your
 operating system's native credential vault, never in a plaintext file.
 
+[Choose a task](docs/scenarios.md) to import personal hosts, add a GPU node
+or connect through a bastion. Follow the [Quickstart](docs/quickstart.md) to
+review login details and verify your first connection.
+
 Previously **SSH Server Manager**. `serverctl` remains compatible; see the
 [upgrade guide](docs/migration.md) before replacing an existing installation.
 
@@ -81,6 +85,18 @@ browser with a one-time tokenized URL.
 
 - **Connection profiles** — alias, host, port, user, project/scenario tags,
   notes, ordered ProxyJump chains (with cycle detection).
+- **[Execution environments](docs/cli.md#execution-environments)** — see when
+  each host last responded, set a local default, switch hosts in one chat,
+  and choose another host after a failed connection without replaying work.
+- **[Background heartbeats](docs/cli.md#background-heartbeats)** — start
+  recurring SSH checks for all or selected hosts from the CLI or Hosts.
+  The worker stays active after the window closes. Login and trust failures
+  pause checks for the affected hosts. **Start at login** optionally resumes
+  monitoring on macOS, Linux and Windows. [Offline alerts](docs/cli.md#offline-and-recovery-alerts)
+  notify you after consecutive network failures and again when the host recovers.
+  Use [Heartbeat settings](docs/web-ui.md#heartbeat-settings-for-selected-hosts)
+  for individual intervals, failure thresholds and notification switches.
+  Apply selected changes to up to 64 hosts at once.
 - **Host-bound Agent Skills** — discover and register local skills, bind one
   skill to several related nodes or several skills to one host, and resolve
   exact `applies_to` partitions before an agent acts. Bindings are routing
@@ -214,6 +230,7 @@ Only the CLI and Web UI: `pipx install hoploom`, or
 | [docs/installation.md](docs/installation.md) | Per-platform install, requirements, bootstrap |
 | [docs/dependencies.md](docs/dependencies.md) | Feature plans, dependency installation and Python recovery |
 | [docs/quickstart.md](docs/quickstart.md) | First 10 minutes, common workflows |
+| [Six CLI and MCP tasks](docs/agent-tasks.md) | Tested commands, minimal JSON and safe recovery |
 | [docs/cli.md](docs/cli.md) | Complete `hoploom` reference |
 | [docs/web-ui.md](docs/web-ui.md) | Web UI walkthrough and its security gates |
 | [docs/security.md](docs/security.md) | Threat model and security invariants |

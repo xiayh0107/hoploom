@@ -100,9 +100,145 @@ class HostUpdate(RequestModel):
         return self
 
 
+class TagSelection(RequestModel):
+    id: str
+    alias: str
+    tags: list[str]
+
+
+class ReplaceHostTags(RequestModel):
+    hosts: list[TagSelection] = Field(min_length=1, max_length=64)
+    tags: list[str]
+
+
+class TagResult(BaseModel):
+    changed: int
+    tags: list[str]
+
+
+class DefaultHostUpdate(RequestModel):
+    enabled: bool
+
+
+class HeartbeatStart(RequestModel):
+    identifiers: list[str] | None = Field(default=None, min_length=1)
+    interval: int = Field(default=30, ge=5, le=240)
+    timeout: int = Field(default=5, ge=1, le=30)
+    concurrency: int = Field(default=4, ge=1, le=4)
+
+
+class HeartbeatStop(RequestModel):
+    started_at: str = Field(min_length=1, max_length=64)
+
+
+class HeartbeatAutostartUpdate(HeartbeatStart):
+    enabled: bool
+    started_at: str | None = Field(default=None, min_length=1, max_length=64)
+
+
+class HeartbeatAutostartStatus(BaseModel):
+    supported: bool
+    enabled: bool
+    backend: str | None
+    host_ids: list[str] | None = None
+    interval: int | None = None
+    timeout: int | None = None
+    concurrency: int | None = None
+    problem: str | None = None
+
+
+class HeartbeatStatus(BaseModel):
+    running: bool
+    stopping: bool = False
+    pid: int | None = None
+    started_at: str | None = None
+    host_ids: list[str] | None = None
+    interval: int | None = None
+    timeout: int | None = None
+    concurrency: int | None = None
+    last_completed_at: str | None = None
+    checked: int = 0
+    failed: int = 0
+    paused_ids: list[str] = Field(default_factory=list)
+    error_code: str | None = None
+
+
+class HeartbeatChange(BaseModel):
+    id: str
+    updated_at: str
+    last_test_at: str
+    last_test_status: str | None
+    last_test_latency_ms: int | None
+    last_test_error_code: str | None
+    last_success_at: str | None
+    last_heartbeat_at: str | None
+    availability: Literal["online", "unreachable", "failed", "stale", "unknown"]
+    status_expires_at: str | None
+
+
+class HeartbeatAlertSettings(RequestModel):
+    enabled: bool
+    failure_threshold: int = Field(ge=1, le=30)
+    desktop_enabled: bool = False
+
+
+class HeartbeatEvent(BaseModel):
+    id: int
+    host_id: str
+    kind: Literal["offline", "recovered"]
+    occurred_at: str
+    failures: int
+    desktop_failed: bool
+
+
+class HeartbeatAlerts(BaseModel):
+    settings: HeartbeatAlertSettings
+    offline_ids: list[str]
+    recent: list[HeartbeatEvent]
+
+
+class HeartbeatPolicy(RequestModel):
+    interval: int | None = Field(default=None, ge=5, le=240)
+    failure_threshold: int | None = Field(default=None, ge=1, le=30)
+    enabled: bool | None = None
+    desktop_enabled: bool | None = None
+
+
+class HeartbeatPolicyUpdate(RequestModel):
+    host_ids: list[str] = Field(min_length=1, max_length=64)
+    changes: HeartbeatPolicy
+    policy_cursor: str | None = Field(default=None, max_length=64)
+
+    @model_validator(mode="after")
+    def require_changes_and_unique_hosts(self):
+        if not self.changes.model_fields_set or len(set(self.host_ids)) != len(self.host_ids):
+            raise ValueError("Provide changed fields and distinct host IDs.")
+        return self
+
+
+class HeartbeatPolicies(BaseModel):
+    policies: dict[str, HeartbeatPolicy]
+    policy_cursor: str
+    alerts: HeartbeatAlerts
+
+
+class HeartbeatSnapshot(BaseModel):
+    service: HeartbeatStatus
+    policies: dict[str, HeartbeatPolicy] | None
+    policy_cursor: str
+    alerts: HeartbeatAlerts
+    host_count: int
+    cursor: str
+    changes: list[HeartbeatChange]
+
+
 class Host(BaseModel):
     id: str
     alias: str
+    is_default: bool = False
+    availability: Literal["online", "unreachable", "failed", "stale", "unknown"] = "unknown"
+    last_heartbeat_at: str | None = None
+    status_expires_at: str | None = None
     hostname: str
     username: str
     port: int
@@ -392,6 +528,9 @@ class Tunnel(BaseModel):
     orphan: bool = False
 
 
+AuditOutcome = Literal["succeeded", "failed", "refused", "unconfirmed"]
+
+
 class AuditEvent(BaseModel):
     """One line of the local audit log.
 
@@ -402,6 +541,7 @@ class AuditEvent(BaseModel):
     at: str
     event: str
     actor: str
+    outcome: AuditOutcome | None = None
     alias: str | None = None
     host: str | None = None
     credential: str | None = None
@@ -519,7 +659,17 @@ class BulkProbeRequest(ProbeRequest):
     concurrency: int = Field(default=4, ge=1, le=4)
 
 
+class TaskOutcome(BaseModel):
+    action: str
+    target: list[str]
+    status: Literal["succeeded", "failed", "canceled"]
+    error_code: str | None
+    retryable: bool
+    next_step: str
+
+
 class TestResult(BaseModel):
+    task: TaskOutcome
     alias: str
     ok: bool
     latency_ms: int
@@ -668,8 +818,18 @@ class AuthStatus(BaseModel):
     webauthn_available: bool
 
 
+class OperationCounts(BaseModel):
+    active: int
+    queued: int
+    transfers: int
+    canceling: int
+
+
 class Capabilities(BaseModel):
+    operation_counts: bool = True
     hosts: bool = True
+    heartbeat: bool = True
+    heartbeat_autostart: bool = True
     files: bool = True
     credentials: bool = True
     skills: bool = True
@@ -799,6 +959,7 @@ class TransferProgress(BaseModel):
 class ImportRequest(RequestModel):
     config: str | None = None
     overwrite: bool = False
+    expected_revision: str | None = Field(default=None, min_length=64, max_length=64)
 
 
 class ImportCandidate(HostCreate):
@@ -824,6 +985,7 @@ class ImportWarning(ImportIssue):
 
 class ImportPreview(BaseModel):
     config: str
+    revision: str
     items: list[ImportItem]
     skipped_patterns: list[str]
     errors: list[ImportIssue]

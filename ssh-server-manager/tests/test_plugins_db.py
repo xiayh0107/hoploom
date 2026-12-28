@@ -39,7 +39,7 @@ def _sample_manifest(key: str = "local.demo", tier: str = "declarative") -> dict
     }
 
 
-def test_schema_eight_upgrades_losslessly_to_schema_nine(tmp_path):
+def test_schema_eight_upgrades_losslessly_with_plugin_tables(tmp_path):
     path = tmp_path / "manager.db"
     # Build a v8 database by creating fresh tables and pinning version 8 without plugin tables.
     db = Database(path)
@@ -53,7 +53,7 @@ def test_schema_eight_upgrades_losslessly_to_schema_nine(tmp_path):
     with sqlite3.connect(path) as conn:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    assert version == SCHEMA_VERSION == 9
+    assert version == SCHEMA_VERSION
     assert {"plugins", "server_plugins"} <= tables
     assert upgraded.get_server("gpu1")["id"] == server["id"]
 

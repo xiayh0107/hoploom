@@ -348,6 +348,17 @@ class OperationScheduler:
         with self._condition:
             return {"active": len(self._active), "queued": len(self._queue), "transfers": self._transfers}
 
+    def session_snapshot(self, session_id: str) -> dict[str, int]:
+        """Counts only. Hide identities, payloads and other views' work."""
+        with self._condition:
+            active = [op for op in self._active if op.session_id == session_id]
+            queued = [op for op in self._queue if op.session_id == session_id]
+            return {
+                "active": len(active), "queued": len(queued),
+                "transfers": sum(op.transfer for op in active),
+                "canceling": sum(op.canceled.is_set() for op in active + queued),
+            }
+
     def wait_idle(self, timeout: float = 8) -> bool:
         deadline = time.monotonic() + timeout
         with self._condition:

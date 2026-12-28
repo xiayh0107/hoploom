@@ -65,7 +65,15 @@ def test_import_api_reports_authentication_fallback_and_preserves_saved_binding(
         "source_config": str(source.resolve()), "fallback_config": str(source.resolve()),
         "identity_files": ["~/.ssh/id_selected"],
     }
-    applied = client.post("/api/v1/import/apply", headers=headers, json={"config": str(source), "overwrite": True})
+    body = {"config": str(source), "overwrite": True, "expected_revision": preview.json()["revision"]}
+    database.update_server("box", hostname="concurrent.invalid")
+    rejected = client.post("/api/v1/import/apply", headers=headers, json=body)
+    assert rejected.status_code == 409
+    assert database.get_server("box")["hostname"] == "concurrent.invalid"
+    assert not database.get_ssh_config_sources()
+    body["expected_revision"] = client.post("/api/v1/import/preview", headers=headers,
+                                            json={"config": str(source)}).json()["revision"]
+    applied = client.post("/api/v1/import/apply", headers=headers, json=body)
     assert applied.status_code == 200
     assert applied.json()["updated"] == ["box"]
     assert applied.json()["warnings"][0]["fallback_config"] == str(source.resolve())
@@ -289,7 +297,10 @@ def test_explicit_diagnostics_directory_and_import_contracts(backend, monkeypatc
     monkeypatch.setattr(SSHRunner, "diagnose", diagnose)
     monkeypatch.setattr(SSHRunner, "observe", observe)
     monkeypatch.setattr(SSHRunner, "list_directory", directory)
-    assert client.post("/api/v1/hosts/box/test", headers=headers, json={"timeout": 10}).json()["ok"]
+    tested = client.post("/api/v1/hosts/box/test", headers=headers, json={"timeout": 10}).json()
+    assert tested["ok"]
+    assert tested["task"] == {"action": "server.test", "target": ["box"], "status": "succeeded",
+                              "error_code": None, "retryable": False, "next_step": "none"}
     assert client.post("/api/v1/hosts/box/diagnose", headers=headers).json()["overall"] == "ok"
     assert client.post("/api/v1/hosts/box/observe", headers=headers, json={"timeout": 12}).json()["ok"]
     assert client.post("/api/v1/hosts/box/observe", headers=headers).json()["ok"]
@@ -561,6 +572,67 @@ def test_file_metadata_probe_is_a_separate_csrf_protected_request(backend, monke
         assert client.post("/api/v1/hosts/box/files/metadata", headers=headers, json=bad).status_code == 422
 
 
+def test_operation_counts_are_local_and_session_scoped(backend):
+    from ssh_server_manager.operations import OperationContext
+
+    client, app, _, _ = backend
+    url = "/api/v1/operations"
+    assert client.get(url).status_code == 401
+    login(client)
+    scheduler = app.state.services.operations
+    session = next(iter(app.state.web.sessions))
+    idle = {"active": 0, "queued": 0, "transfers": 0, "canceling": 0}
+    with scheduler.scope(OperationContext("private-host", 5, session_id="other-view")):
+        assert client.get(url).json() == idle
+    with scheduler.scope(OperationContext("private-host", 5, session_id=session, transfer=True)) as op:
+        assert client.get(url).json() == {**idle, "active": 1, "transfers": 1}
+        op.cancel()
+        assert client.get(url).json()["canceling"] == 1
+    assert client.get(url).json() == idle
+
+
+def test_bulk_tag_review_is_atomic_and_local(backend, monkeypatch):
+    client, _, database, _ = backend
+    headers = login(client)
+    database.create_server(alias="other", hostname="other.invalid", username="dev")
+    monkeypatch.setattr(SSHRunner, "test", lambda *a, **kw: pytest.fail("tag edits are local"))
+    hosts = [{key: row[key] for key in ("id", "alias", "tags")} for row in database.list_servers()]
+    path = "/api/v1/hosts/tags"
+    body = {"hosts": hosts, "tags": ["cluster", "cache"]}
+    assert client.put(path, json=body).status_code == 403
+    for change in ({"tags": ["new"]}, {"alias": "new"}, {"id": "deleted"}):
+        mismatch = [hosts[0], {**hosts[1], **change}]
+        assert client.put(path, json={**body, "hosts": mismatch}, headers=headers).status_code == 409
+        assert database.get_server(hosts[0]["id"])["tags"] == hosts[0]["tags"]
+    assert client.put(path, json={**body, "hosts": hosts * 2}, headers=headers).status_code == 400
+    assert client.put(path, json=body, headers=headers).json() == {"changed": 2, "tags": body["tags"]}
+    assert all(h["tags"] == body["tags"] for h in database.list_servers())
+    assert client.put(path, json=body, headers=headers).status_code == 409
+
+
+def test_audit_outcomes_filter_before_limit_without_exposing_diagnostics(backend, monkeypatch):
+    from ssh_server_manager import audit
+
+    client, _, _, _ = backend
+    headers = login(client)
+    result = {"alias": "box", "ok": False, "message": "private-fixture-diagnostic",
+              "latency_ms": 1, "error_code": "authentication-failed"}
+    monkeypatch.setattr(SSHRunner, "test", lambda *args, **kw: result)
+    assert client.post("/api/v1/hosts/box/test", headers=headers).status_code == 200
+    audit.record("exec", alias="box")
+    audit.record("exec_result", alias="other", returncode=1)
+    audit.record("reveal_denied", credential="label")
+    audit.record("exec_result", alias="box", returncode=0)
+    for outcome, name in (("succeeded", "exec_result"), ("refused", "reveal_denied"),
+                          ("failed", "host_check"), ("unconfirmed", "exec")):
+        params = {"outcome": outcome, "limit": 1}
+        if name != "reveal_denied":
+            params["alias"] = "box"
+        events = client.get("/api/v1/audit", params=params).json()["events"]
+        assert [(row["outcome"], row["event"]) for row in events] == [(outcome, name)]
+    assert result["message"] not in audit.audit_path().read_text(encoding="utf8")
+
+
 def test_tunnels_endpoint_joins_saved_profiles_with_live_state(backend):
     """The Ports page must be able to answer "is this forward up?" locally."""
     client, app, database, vault = backend
@@ -665,3 +737,167 @@ def test_new_views_are_read_only(backend):
     for path in ("/api/v1/tunnels", "/api/v1/audit"):
         for method in (client.post, client.patch, client.delete):
             assert method(path).status_code == 405, (method.__name__, path)
+
+
+def test_default_host_is_local_and_cannot_be_cleared_from_stale_details(backend, monkeypatch):
+    from ssh_server_manager import audit
+
+    client, app, database, vault = backend
+    headers = login(client)
+
+    def deny(*_args, **_kwargs):
+        pytest.fail("default selection contacted a host or the vault")
+
+    monkeypatch.setattr(webapp, "SSHRunner", deny)
+    monkeypatch.setattr(webapp, "get_vault", deny)
+    database.create_server(alias="second", hostname="second.example.invalid", username="bob")
+    dbhost = database.record_test("box", status="ok", latency_ms=4, error_code=None, message="ok")
+    host_url = "/api/v1/hosts/" + dbhost["id"]
+    url = host_url + "/default"
+    assert client.put(url, headers=headers, json={"enabled": "yes"}).status_code == 422
+    assert client.put(url, headers=headers, json={"enabled": True}).json()["is_default"]
+    selected = client.get(host_url + "/workspace").json()["host"]
+    assert selected["is_default"] and selected["availability"] == "online"
+    assert selected["last_heartbeat_at"] == dbhost["last_success_at"]
+    assert client.put("/api/v1/hosts/second/default", headers=headers, json={"enabled": True}).json()["is_default"]
+    assert client.put(url, headers=headers, json={"enabled": False}).status_code == 409
+    hosts = client.get("/api/v1/hosts").json()
+    assert [host["alias"] for host in hosts if host["is_default"]] == ["second"]
+    assert not client.put("/api/v1/hosts/second/default", headers=headers, json={"enabled": False}).json()["is_default"]
+    assert database.execution_target() is None
+    database.set_execution_target("box")
+    database.set_execution_target("box", session="chat")
+    assert client.delete(host_url, headers=headers).status_code == 200
+    assert database.execution_target() is database.execution_target("chat") is None
+    changes = audit.read_events(events=["environment_remove", "environment_selection"])
+    assert [event["event"] for event in changes] == ["environment_remove"] + ["environment_selection"] * 3
+    assert all(event["actor"] == "web" for event in changes)
+    assert vault.values == {}
+
+
+def test_heartbeat_snapshot_is_local_and_incremental_and_controls_are_explicit(backend, monkeypatch):
+    client, app, database, vault = backend
+    headers = login(client)
+    route = "/api/v1/heartbeat"
+    service = app.state.services.heartbeat
+    assert client.get("/api/v1/runtime").json()["capabilities"]["heartbeat"]
+    host = database.update_server("box", notes="private detail")
+    assert client.get(route).json()["changes"] == []
+    assert database.record_heartbeat(host, latency_ms=3, error_code=None)
+    snapshot = client.get(route).json()
+    assert not snapshot["service"]["running"] and snapshot["host_count"] == 1
+    assert [item["availability"] for item in snapshot["changes"]] == ["online"]
+    assert snapshot["changes"][0]["last_heartbeat_at"] == snapshot["cursor"]
+    assert "private detail" not in json.dumps(snapshot) and "hostname" not in json.dumps(snapshot)
+    params = {"since": snapshot["cursor"]}
+    assert client.get(route, params=params).json()["changes"] == []
+    assert database.record_heartbeat(database.get_server("box"), latency_ms=5, error_code="timeout")
+    failed = client.get(route, params=params).json()["changes"][0]
+    assert failed["availability"] == "unreachable" and failed["last_heartbeat_at"] == snapshot["cursor"]
+    for bad in ({"interval": 0}, {"identifiers": []}, {"concurrency": 8}, {"interval": True}, {"command": "true"}):
+        assert client.post(route + "/start", json=bad, headers=headers).status_code == 422
+    assert client.post(route + "/start", json={"identifiers": ["missing"]}, headers=headers).status_code == 404
+    assert client.post(route + "/stop", json={}, headers=headers).status_code == 422
+    calls = []
+    monkeypatch.setattr(service, "start", lambda **options: calls.append(options) or {"running": True})
+    monkeypatch.setattr(service, "stop", lambda **options: calls.append(options) or {"running": False})
+    assert client.post(route + "/start", json={"identifiers": [host["id"]]}, headers=headers).json()["running"]
+    assert not client.post(route + "/stop", json={"started_at": "specific-run"}, headers=headers).json()["running"]
+    assert calls == [dict(identifiers=[host["id"]], interval=30, timeout=5, concurrency=4, actor="web"),
+                     dict(started_at="specific-run", actor="web")]
+    assert vault.values == {}
+
+
+def test_heartbeat_policies_patch_is_atomic_id_only_strict_and_incremental(backend, monkeypatch):
+    client, app, database, vault = backend
+    headers = login(client)
+    route = "/api/v1/heartbeat"
+    endpoint = route + "/policies"
+    first = database.get_server("box")
+    other = database.create_server(alias="another", hostname="other.example.invalid", username="fixture")
+    ids = [first["id"], other["id"]]
+    before = client.get(route).json()
+    assert before["policies"] == {} and not before["service"]["running"]
+    body = {"host_ids": ids, "changes": {"enabled": True, "interval": 15}, "policy_cursor": before["policy_cursor"]}
+    monkeypatch.setattr(subprocess, "Popen", lambda *_args, **_kw: pytest.fail("unexpected subprocess"))
+    assert client.patch(endpoint, json=body, headers={"Origin": ORIGIN}).status_code == 403
+    for wrong in ({"host_ids": []}, {"host_ids": ids * 33}, {"changes": {"interval": True}},
+                  {"changes": {"enabled": 1}}, {"changes": {"failure_threshold": 31}},
+                  {"changes": {"command": "invalid"}}, {"host_ids": [ids[0], ids[0]]}, {"changes": {}}):
+        assert client.patch(endpoint, json={**body, **wrong}, headers=headers).status_code == 422
+    assert client.patch(endpoint, json={**body, "host_ids": [ids[0], "another"]}, headers=headers).status_code == 404
+    assert client.get(route).json()["policies"] == {}
+    saved = client.patch(endpoint, json=body, headers=headers).json()
+    assert saved["policy_cursor"] != before["policy_cursor"]
+    assert set(saved["policies"]) == set(ids)
+    assert all(entry["interval"] == 15 and entry["enabled"] for entry in saved["policies"].values())
+    assert client.patch(endpoint, json=body, headers=headers).status_code == 409
+    cursor = saved["policy_cursor"]
+    assert client.get(route, params={"policy_cursor": cursor}).json()["policies"] is None
+    assert client.patch(endpoint, json={"host_ids": [ids[0]], "changes": {"interval": None}}, headers=headers).is_success
+    after = client.get(route, params={"policy_cursor": cursor}).json()
+    assert after["policies"][ids[0]]["enabled"] and after["policies"][ids[0]]["interval"] is None
+    assert after["policies"][ids[1]]["interval"] == 15
+    assert database.get_server("box") == first and vault.values == {} and not after["service"]["running"]
+
+
+def test_heartbeat_alerts_are_private_persistent_and_live_without_launching_ssh(backend, monkeypatch):
+    client, app, database, vault = backend
+    headers = login(client)
+    route = "/api/v1/heartbeat"
+    settings = route + "/alerts"
+    policy = {"enabled": True, "failure_threshold": 2, "desktop_enabled": False}
+    monkeypatch.setattr(SSHRunner, "heartbeat", lambda *_a, **_kw: pytest.fail("unexpected SSH probe"))
+    assert not client.get(route).json()["alerts"]["settings"]["enabled"]
+    assert client.put(settings, json=policy, headers={"Origin": ORIGIN}).status_code == 403
+    for bad in ({"enabled": "true"}, {"failure_threshold": True}, {"failure_threshold": 0},
+                {"failure_threshold": 31}, {"failure_threshold": 2.5}, {"command": "anything"},
+                {"desktop_enabled": 1}):
+        assert client.put(settings, headers=headers, json={**policy, **bad}).status_code == 422
+    saved = client.put(settings, headers=headers, json=policy).json()
+    assert saved["settings"] == policy and not saved["recent"]
+    host = database.get_server("box")
+    for error in ("timeout", "dns-failed", "timeout", None):
+        assert database.record_heartbeat(database.get_server("box"), latency_ms=2, error_code=error)
+    snapshot = client.get(route).json()
+    alerts = client.get(route, params={"since": snapshot["cursor"]}).json()["alerts"]
+    assert alerts == snapshot["alerts"] == client.get(settings).json() and not alerts["offline_ids"]
+    assert [(event["kind"], event["host_id"]) for event in alerts["recent"]] == [
+        ("recovered", host["id"]), ("offline", host["id"])]
+    assert "box" not in json.dumps(alerts) and "alice" not in json.dumps(alerts)
+    assert not snapshot["service"]["running"] and vault.values == {}
+    assert client.put(settings, headers=headers, json={**policy, "enabled": False}).status_code == 200
+
+
+def test_heartbeat_login_switch_requires_csrf_and_keeps_running_scope(backend, monkeypatch, tmp_path):
+    from ssh_server_manager import heartbeat_autostart as startup
+    from ssh_server_manager.login_items import LoginItem
+
+    client, app, database, vault = backend
+    headers = login(client)
+    assert client.get("/api/v1/runtime").json()["capabilities"]["heartbeat_autostart"]
+    monkeypatch.setattr(startup, "login_backend", lambda: "xdg")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    item = LoginItem("xdg", database.path.resolve())
+    route = "/api/v1/heartbeat/autostart"
+    assert not client.get(route).json()["enabled"] and not item.path.exists()
+    assert client.put(route, json={"enabled": True}, headers={"Origin": ORIGIN}).status_code == 403
+    for invalid in ({}, {"enabled": 1}, {"enabled": True, "identifiers": []},
+                    {"enabled": True, "command": "anything"}, {"enabled": False, "path": "elsewhere"}):
+        assert client.put(route, json=invalid, headers=headers).status_code == 422
+    assert not item.path.exists()
+    host = database.get_server("box")
+    heartbeat = app.state.services.heartbeat
+    running = dict(running=True, started_at="this-run", host_ids=[host["id"]], interval=15, timeout=2, concurrency=1)
+    monkeypatch.setattr(heartbeat, "status", lambda: running)
+    assert client.put(route, json={"enabled": True, "started_at": "old"}, headers=headers).status_code == 409
+    assert client.put(route, json={"enabled": True, "identifiers": ["box"]}, headers=headers).status_code == 404
+    assert not item.path.exists()
+    saved = client.put(route, json={"enabled": True, "started_at": "this-run"}, headers=headers).json()
+    assert saved == client.get(route).json() and saved["enabled"] and item.path.is_file()
+    for field in ("host_ids", "interval", "timeout", "concurrency"):
+        assert saved[field] == running[field]
+    assert str(tmp_path) not in json.dumps(saved) and "box" not in json.dumps(saved)
+    assert not client.put(route, json={"enabled": False}, headers=headers).json()["enabled"]
+    assert not item.path.exists() and heartbeat.status() == running
+    assert vault.values == {} and database.get_server("box")["last_test_at"] is None

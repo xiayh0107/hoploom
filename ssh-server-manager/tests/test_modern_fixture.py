@@ -7,6 +7,7 @@ import os
 import shutil
 import socket
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -44,6 +45,83 @@ def test_real_health_and_diagnosis(loopback, alias):
     assert host["last_success_at"] and host["address_scope"] == "loopback"
 
 
+def test_resident_heartbeat_rechecks_only_selected_hosts_and_pauses_rejected_login():
+    from ssh_server_manager.heartbeat import HeartbeatService
+
+    with modern_fixture.fixture_environment() as fixture:
+        db = fixture["database"]
+        monitor = HeartbeatService(db)
+
+        def wait_for_round(previous=None):
+            end = time.monotonic() + 18
+            while time.monotonic() < end:
+                state = monitor.status()
+                assert state["running"] and state["error_code"] is None
+                if state["last_completed_at"] and state["last_completed_at"] != previous:
+                    return state
+                time.sleep(.1)
+            pytest.fail("Heartbeat round did not finish")
+
+        try:
+            monitor.start(identifiers=["direct", "bad-auth", "multi-hop"], interval=5)
+            first = wait_for_round()
+            assert first["checked"] == 3 and first["failed"] == 1
+            assert first["paused_ids"] == ["fixture-bad-auth"]
+            before = db.get_server("direct")["last_success_at"]
+            denied = db.get_server("bad-auth")["last_test_at"]
+            assert before and denied and db.get_server("multi-hop")["last_success_at"]
+            assert db.get_server("external-route")["last_test_at"] is None
+            second = wait_for_round(first["last_completed_at"])
+            assert second["checked"] == 2 and second["failed"] == 0
+            assert db.get_server("direct")["last_success_at"] > before
+            assert db.get_server("bad-auth")["last_test_at"] == denied
+            assert [cmd for server in fixture["servers"] for cmd in server.exec_commands] == ["true"] * 4
+            assert not db.get_server("direct")["facts"]
+        finally:
+            monitor.stop()
+        assert not monitor.status()["running"]
+
+
+def test_resident_heartbeat_alerts_when_loopback_disappears_and_returns():
+    from ssh_server_manager.heartbeat import HeartbeatService
+
+    with modern_fixture.fixture_environment() as fixture, socket.socket() as gate:
+        database, server = fixture["database"], fixture["servers"][0]
+        # Reserve a port with no listener. Bring up the same verified SSH host
+        # on that port after two failures, without editing its saved profile.
+        gate.bind(("127.0.0.1", 0))
+        port = gate.getsockname()[1]
+        host = database.update_server("direct", port=port)
+        with (fixture["root"] / "known_hosts").open("a", encoding="utf-8") as handle:
+            handle.write(f"[127.0.0.1]:{port} {server.host_key.get_name()} {server.host_key.get_base64()}\n")
+        monitor = HeartbeatService(database)
+        monitor.configure_alerts(enabled=True, failure_threshold=2)
+
+        def wait_for_events(count):
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                snapshot = monitor.snapshot()
+                if len(snapshot["alerts"]["recent"]) == count:
+                    return snapshot["alerts"]
+                time.sleep(.1)
+            pytest.fail("Missing heartbeat alert on the isolated SSH listener")
+
+        try:
+            monitor.start(identifiers=["direct"], interval=5, timeout=4)
+            initial = wait_for_events(1)
+            assert initial["offline_ids"] == [host["id"]] and initial["recent"][0]["failures"] == 2
+            gate.listen(1)
+            gate.settimeout(15)
+            client, _ = gate.accept()
+            server.worker(server._serve, client)
+            restored = wait_for_events(2)
+            assert not restored["offline_ids"]
+            assert [event["kind"] for event in restored["recent"]] == ["recovered", "offline"]
+            assert database.get_server("direct")["last_success_at"]
+        finally:
+            monitor.stop()
+
+
 def test_real_auth_failure_and_strict_routed_forwarding(loopback):
     result = SSHRunner(loopback["database"]).test("bad-auth", timeout=4)
     assert result["ok"] is False and result["error_code"] == "authentication-failed"
@@ -52,6 +130,39 @@ def test_real_auth_failure_and_strict_routed_forwarding(loopback):
     interface = modern_fixture.FixtureSSHServer(loopback["servers"][1])
     assert interface.check_channel_direct_tcpip_request(0, ("127.0.0.1", 1), ("example.invalid", 22)) != 0
     assert interface.check_channel_direct_tcpip_request(0, ("127.0.0.1", 1), ("127.0.0.1", 1)) != 0
+
+
+def test_failed_chat_execution_waits_for_manual_switch_and_a_new_command(loopback, capsys):
+    from ssh_server_manager.cli import main
+
+    def invoke(*args, code=0):
+        assert main(list(args)) == code
+        return json.loads(capsys.readouterr().out)
+
+    def command_count():
+        return sum(len(server.exec_commands) for server in loopback["servers"])
+
+    before = command_count()
+    session = None
+    try:
+        invoke("env", "default", "direct", "--json")
+        session = invoke("env", "use", "bad-auth", "--json")["session"]
+        failed = invoke("exec", "--session", session, "--json", "--", "true", code=255)
+        assert failed["error_code"] == "authentication-failed"
+        assert failed["recovery"]["automatic_retry"] is False
+        assert any(host["alias"] == "direct" for host in failed["recovery"]["candidates"])
+        assert invoke("env", "current", "--session", session, "--json")["target"]["alias"] == "bad-auth"
+        invoke("env", "use", "direct", "--session", session, "--json")
+        assert command_count() == before
+        result = invoke("exec", "--session", session, "--json", "--", "true")
+        assert result["ok"] and result["alias"] == "direct"
+        assert command_count() == before + 1
+        target = invoke("env", "current", "--session", session, "--json")["target"]
+        assert target["availability"] == "online" and target["last_heartbeat_at"]
+    finally:
+        loopback["database"].set_execution_target(None)
+        if session is not None:
+            loopback["database"].set_execution_target(None, session=session)
 
 
 def test_request_credential_probe_uses_saved_trust_stores_without_touching_hosts(loopback, probe_evidence):

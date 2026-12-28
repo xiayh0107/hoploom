@@ -2,7 +2,7 @@ import {useCallback, useEffect, useRef, useState, type SetStateAction} from 'rea
 import {acquireMetadata} from './metadataReads';
 
 export function useResource<T>(path: string | null) {
-  const [value, setValue] = useState<{path: string; data: T}>(), [error, setError] = useState<unknown>(), [loading, setLoading] = useState(false), [revision, setRevision] = useState(0);
+  const [value, setValue] = useState<{path: string; data: T; at: string}>(), [error, setError] = useState<unknown>(), [loading, setLoading] = useState(false), [revision, setRevision] = useState(0);
   const sequence = useRef(0);
   useEffect(() => {
     const request = ++sequence.current;
@@ -10,10 +10,10 @@ export function useResource<T>(path: string | null) {
     if (!path) {setLoading(false); return;}
     const read = acquireMetadata<T>(path);
     setLoading(true);
-    read.promise.then(data => {if (request === sequence.current) setValue({path, data});}).catch(reason => {if (request === sequence.current) setError(reason);}).finally(() => {if (request === sequence.current) setLoading(false);});
+    read.promise.then(data => {if (request === sequence.current) setValue({path, data, at: new Date().toISOString()});}).catch(reason => {if (request === sequence.current) setError(reason);}).finally(() => {if (request === sequence.current) setLoading(false);});
     return () => {read.release(); sequence.current++;};
   }, [path, revision]);
-  return {data: value?.path === path ? value.data : undefined, error, loading, reload: useCallback(() => setRevision(value => value + 1), [])};
+  return {at: value?.path === path ? value.at : undefined, data: value?.path === path ? value.data : undefined, error, loading, reload: useCallback(() => setRevision(value => value + 1), [])};
 }
 export function useHash() {
   const [hash, setHash] = useState(location.hash || '#/hosts');

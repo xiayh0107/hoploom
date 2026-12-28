@@ -669,7 +669,7 @@ def _hard_kill(pid: int) -> None:
         pass
 
 
-def close_tunnel(database: Database, identifier: str, *, actor: str = "cli") -> dict[str, Any]:
+def close_tunnel(database: Database, identifier: str, *, actor: str = "cli", preview: bool = False) -> dict[str, Any]:
     """Stop one running tunnel and forget its runtime record."""
     text = str(identifier).strip()
     entry: dict[str, Any] | None
@@ -694,10 +694,16 @@ def close_tunnel(database: Database, identifier: str, *, actor: str = "cli") -> 
                     "forward": entry["forward"],
                     "closed": False,
                     "already_stopped": True,
+                    **({"preview": True, "running": False} if preview else {}),
                     "pid": None,
                 }
             raise ValidationError(f"tunnel is not open: {identifier}")
         running = _record_is_running(record)
+        if preview:
+            return {"preview": True, "running": running, "closed": False,
+                    "name": record.get("name"), "server": record.get("alias"),
+                    "kind": record.get("kind"), "forward": record.get("forward"),
+                    "pid": record.get("pid") if running else None}
         records.pop(str(record.get("id")), None)
         _write_state(records)
 
@@ -777,7 +783,7 @@ def close_all(database: Database) -> list[dict[str, Any]]:
     return results
 
 
-def close_for_server(database: Database, server_identifier: str) -> list[dict[str, Any]]:
+def close_for_server(database: Database, server_identifier: str, *, actor: str = "cli") -> list[dict[str, Any]]:
     """Stop every open tunnel that belongs to one host.
 
     Called before a host is deleted: the profile rows cascade away with it, but
@@ -790,7 +796,7 @@ def close_for_server(database: Database, server_identifier: str) -> list[dict[st
         if record.get("id") not in profile_ids:
             continue
         try:
-            results.append(close_tunnel(database, str(record.get("id"))))
+            results.append(close_tunnel(database, str(record.get("id")), actor=actor))
         except (ValidationError, NotFoundError):
             continue
     return results

@@ -12,6 +12,21 @@ def test_marketing_page_declares_utf8_before_localized_copy():
     assert '<meta charset="utf-8">' in WEBSITE_HTML[:1024]
 
 
+def test_public_entry_points_link_to_first_login_and_agent_recovery():
+    package = REPO_ROOT / "ssh-server-manager"
+    for entry in [REPO_ROOT / "README.md", package / "README.md", package / "README.zh-CN.md"]:
+        content = entry.read_text(encoding="utf-8")
+        for page in ("installation", "quickstart", "ai-agents", "security", "agent-tasks"):
+            assert f"docs/{page}.md" in content, (entry.name, page)
+    for script in ("install.sh", "install.ps1"):
+        content = (REPO_ROOT / script).read_text(encoding="utf-8")
+        for term in ("hoploom doctor --json", "quickstart.md", "hoploom ui", "cookies", "full output"):
+            assert term in content
+    for entry in (package / "SKILL.md", package / "references/commands.md", package / "docs/cli.md",
+                  package / "docs/ai-agents.md", package / "docs/dsh-plugin.md"):
+        assert "agent-tasks.md" in entry.read_text(encoding="utf-8")
+
+
 def test_marketing_page_stays_on_the_simple_paint_path():
     encoded = WEBSITE_HTML.encode()
 
@@ -45,6 +60,9 @@ def test_marketing_page_leads_with_the_human_agent_workflow():
     assert "vault" in hero
     # It routes to the three things a visitor can do next: read, install, try.
     assert 'href="docs/quickstart.html"' in hero
+    assert 'href="docs/scenarios.html"' in hero
+    for task in ("personal hosts", "GPU node", "bastion", "个人主机", "GPU 节点", "跳板机"):
+        assert task in hero
     assert "open-agent-dialog" in hero
     assert 'href="#demo"' in hero
 

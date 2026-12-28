@@ -1,78 +1,108 @@
 # Quickstart
 
-Ten minutes from install to a managed fleet. Commands below assume an
-installed `hoploom`; from a source checkout use `./scripts/hoploom`.
+[Install Hoploom](installation.md) and [choose your task](scenarios.md).
+Use the alias of a host you are authorized to access in place of `web1`.
+In a source checkout run `./scripts/hoploom` or `scripts\hoploom.cmd`.
+Choose the CLI or Web UI for each step. Follow one path through the first
+successful login before trying the optional examples.
 
-## 1. Check your environment
+For return visits, use the [six task recipes](agent-tasks.md) for command,
+file, tunnel and Agent workflows. [Safety and recovery](security.md#recover-a-connection)
+covers credentials, import conflicts and transfers between devices.
+
+## 1. Check the connecting device
 
 ```bash
 hoploom doctor
 ```
 
-Fix anything not `ok` before continuing ([installation.md](installation.md),
-[platforms.md](platforms.md)).
+A failed required check has an action under `next_steps`. For missing tools
+start with `hoploom deps plan --feature core --json`. If the vault is locked,
+[unlock it for your user](platforms.md) and rerun doctor. Optional warnings
+for mounts, Mosh or GeoIP do not prevent an SSH check.
+To use the local Web UI run `hoploom ui` and open **Hosts**.
 
-## 2. Bring in the servers you already have
+## 2. Preview existing aliases or add one host
+
+**Import personal hosts** opens the preview. Review aliases, endpoints and
+jump hosts before choosing **Import hosts**. Choose **Review host** on the
+result. Use only a trusted config. OpenSSH resolves it locally with `ssh -G`
+and may evaluate its configured directives. Hoploom leaves the original
+config unchanged. Wildcards are skipped.
 
 ```bash
-hoploom server import            # preview: what would be imported
-hoploom server import --apply    # copy literal Host aliases into the manager
+hoploom server import
+# After reviewing the plan
+hoploom server import --apply
 ```
 
-The importer follows `Include` directives and resolves each alias with
-`ssh -G`. Wildcard patterns are reported but not imported. Your original
-`~/.ssh/config` is read, never written.
+Conflicts are skipped by default. To keep both targets, give one a distinct
+alias. To replace an endpoint, check its username, jumps and existing
+credential binding before confirming replacement. Preview again if the
+plan changed.
 
-## 3. Store a credential
+**No saved alias yet?** Use **Add host**. For a GPU node, enter a cluster
+tag. To connect through a bastion, add the bastion first and use its alias
+in **Jump hosts**. Skip the add command for an imported host.
 
 ```bash
-hoploom credential add-password prod-password      # hidden local prompt, stored in OS vault
-hoploom credential add-key deploy-key --key-path ~/.ssh/id_ed25519 --store-passphrase
-hoploom credential add-agent just-use-my-agent     # ssh-agent / OpenSSH defaults
+hoploom server add web1 --hostname web1.example.com --username deploy
 ```
 
-There is deliberately **no CLI command that prints a stored secret**.
-Revealing one requires the web UI plus passkey / master-password re-auth.
+## 3. Choose the identity and save the binding
 
-## 4. Add a server and attach the credential
+If your existing OpenSSH config already supplies the correct identity,
+continue to step 4. Otherwise use **Edit → Credential** to select a saved
+identity. **New credential** creates one. Save the identity, then select
+**Save host** to bind it. The key file remains on this device. Passwords
+and passphrases go to the OS vault.
+
+For a password, enter it only at the hidden prompt in your own terminal.
 
 ```bash
-hoploom server add web1 \
-  --hostname web1.example.com --username deploy \
-  --credential prod-password --notes "primary web node"
+hoploom credential add-password prod-password
+hoploom server edit web1 --credential prod-password
 ```
 
-Or do both steps at once — this creates the password credential through the
-same hidden prompt and attaches it in a single command:
+For a private key use a local path. Omit `--store-passphrase` for a key
+without a passphrase. Choose this path instead of adding a password.
 
 ```bash
-hoploom server add web1 \
-  --hostname web1.example.com --username deploy \
-  --password-credential prod-password
+hoploom credential add-key deploy-key \
+  --key-path ~/.ssh/id_ed25519 --store-passphrase
+hoploom server edit web1 --credential deploy-key
 ```
 
-Already created the server without a credential? `hoploom ui --credential
-web1` opens the browser directly on web1's credential form.
+An Agent can route you to `hoploom ui --credential web1` for password entry.
+Never send a secret in chat. [Learn how credential access works](security.md).
 
-Note that `add` only creates — it refuses an alias that already exists. To
-change anything later (including the attached credential), use
-`hoploom server edit web1 ...`; to fix a stored password that was typed
-wrong, use `hoploom credential edit prod-password --replace-secret` (this
-changes only the saved copy). When the server's own password changes, run
-`hoploom credential rotate web1` instead: it checks the new password against
-the server before saving it.
+## 4. Verify the first login
 
-Behind a bastion? Model the hop as its own alias and chain it:
+Confirm the host and each jump. **Run check** signs in over SSH. In a
+terminal run the equivalent command.
 
 ```bash
-hoploom server add bastion --hostname bastion.example.com --username jump
-hoploom server add db1 --hostname 10.0.2.7 --username dba --proxy-jump bastion
+hoploom server test web1 --json
 ```
 
-## 5. Test, connect, execute
+Check for `ok: true` or **Online** with the new observation time. Stop if
+any step fails. A failed login can leave an older success time in the list.
+
+- **Unknown or changed host key**. Verify the fingerprint through a trusted
+  administrator or console. Update the correct known-hosts entry only after
+  confirmation. A human can use interactive `hoploom connect web1` to review a
+  first-use prompt if local policy permits it. Never disable verification.
+- **Authentication failed**. Check the user and credential on the host, then
+  test the identity under **Credentials**. Correct the local copy with
+  `hoploom credential edit prod-password --replace-secret`. If the server
+  password changed, use `hoploom credential rotate web1` to verify before saving.
+- **Network error**. Review the VPN, hostname, port and jumps. Test the
+  bastion before the destination. Use [troubleshooting](../references/troubleshooting.md)
+  for more recovery steps.
+
+## 5. Connect or execute when authorized
 
 ```bash
-hoploom server test web1            # latency + classified error code
 hoploom connect web1                # interactive shell
 hoploom exec web1 -- uptime         # one command, args passed safely
 hoploom exec web1 --shell -- 'df -h | sort -k5 -r | head'   # pipelines need --shell

@@ -47,6 +47,7 @@ def test_doctor_optional_capabilities_only_warn(doctor_environment, capsys, as_j
         payload = {name: json.loads(value) for name, value in rows.items()}
         payload["ok"] = True
     assert payload["ok"] is True
+    assert [step["command"] for step in payload["next_steps"]] == [["hoploom", "ui"]]
     for name in doctor_environment:
         assert payload[name]["ok"] is (name not in missing)
         assert payload[name]["required"] is False
@@ -86,6 +87,10 @@ def test_doctor_required_failures_still_fail(doctor_environment, monkeypatch, ca
     payload = json.loads(capsys.readouterr().out)
     assert payload["ok"] is False
     assert payload[missing]["ok"] is False
+    assert [step["check"] for step in payload["next_steps"]] == [missing]
+    step = payload["next_steps"][0]
+    assert step["guide"].startswith("docs/") and step["action"]
+    assert step["command"] == payload[missing].get("dependency_plan", ["hoploom", "doctor"])
     if missing in {"ssh", "sftp", "ssh_keygen", "fastapi"}:
         assert payload[missing]["dependency_plan"] == [
             "hoploom", "deps", "plan", "--feature", "core", "--json"

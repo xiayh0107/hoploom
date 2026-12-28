@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+- Follow structured Hoploom task outcomes when available. The shared panel
+  now reviews imports and tag changes, scopes audit and tunnel views to a host,
+  and offers cancelable checks. Remote tool policy stays with the backend.
+
+- Add **Heartbeat settings** to the shared Hosts view. Preview and update
+  intervals, failure thresholds and notification switches for up to 64 hosts
+  at once on backends with per-host heartbeat support.
+- Add heartbeat outage and recovery alerts, a consecutive failure threshold
+  and optional desktop notifications in the shared Hosts view. The updated
+  backend uses SQLite schema 10 for local alert state.
+- Show the optional **Start at login** switch in the embedded heartbeat
+  dialog when supported by the connected Hoploom backend.
+- Add optional background heartbeat controls and live status in the embedded
+  Hosts view. The MCP client reads the worker's status without starting it.
+- Keep manual host choices in the current chat, follow paged inventories,
+  and ask before switching after a failed connection. The embedded Hosts
+  page now shows cached heartbeat times and manages the local default.
+
 ## 0.3.1 — 2026-11-12
 
 - Publish the verified local tarball with an explicit relative file path so

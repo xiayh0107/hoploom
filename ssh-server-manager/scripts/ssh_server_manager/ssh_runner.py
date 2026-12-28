@@ -6,6 +6,7 @@ import posixpath
 import re
 import shlex
 import shutil
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -17,7 +18,7 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from .askpass import HOST_KEY_CONFIRM_ENV
-from .db import Database, NotFoundError, utc_now
+from .db import Database, DatabaseError, NotFoundError, utc_now
 from .host_metadata import sanitize_facts, sanitize_text
 from .paths import plugin_stage_dir, remove_tree_best_effort, runtime_dir
 from .process_args import literal_config_args
@@ -125,9 +126,11 @@ def redact(text: str) -> str:
 
 def classify_error(stderr: str, returncode: int) -> str:
     lowered = stderr.casefold()
-    if "host key verification failed" in lowered or "no host key is known" in lowered:
+    if any(message in lowered for message in ("host key verification failed", "no host key is known",
+                                               "remote host identification has changed")):
         return "host-key-untrusted"
-    if "permission denied" in lowered or "authentication failed" in lowered:
+    if any(message in lowered for message in ("permission denied", "authentication failed",
+                                               "too many authentication failures", "maximum authentication attempts")):
         return "authentication-failed"
     if "connection timed out" in lowered or "operation timed out" in lowered:
         return "timeout"
@@ -661,9 +664,10 @@ class SSHRunner:
                 latency_ms=fast_latency,
                 error_code=None,
                 message="SFTP connection succeeded",
+                expected_username=server["username"],
                 expected_endpoint=(server["hostname"], server["port"]),
             )
-            if (connection["hostname"], connection["port"]) != (server["hostname"], server["port"]):
+            if any(connection[field] != server[field] for field in ("hostname", "port", "username")):
                 raise FileOperationError("host address changed during the file operation; retry", "unreachable")
             # The fast path already carries precise metadata, so there is
             # nothing left to enrich and no second round trip to pay for.
@@ -706,6 +710,7 @@ class SSHRunner:
                 latency_ms=latency,
                 error_code="timeout",
                 message=f"remote directory listing exceeded {timeout + 5} seconds",
+                expected_username=server["username"],
                 expected_endpoint=(server["hostname"], server["port"]),
             )
             raise FileOperationError(f"remote directory listing exceeded {timeout + 5} seconds", "timeout") from exc
@@ -717,6 +722,7 @@ class SSHRunner:
                 latency_ms=latency,
                 error_code="ssh-not-found",
                 message="sftp is unavailable; install the OpenSSH client and retry",
+                expected_username=server["username"],
                 expected_endpoint=(server["hostname"], server["port"]),
             )
             raise FileOperationError("sftp is unavailable; install the OpenSSH client and retry", "unreachable") from exc
@@ -732,6 +738,7 @@ class SSHRunner:
                 latency_ms=latency,
                 error_code=classify_error(diagnostics, result.returncode),
                 message=diagnostics or f"SFTP exited with status {result.returncode}",
+                expected_username=server["username"],
                 expected_endpoint=(server["hostname"], server["port"]),
             )
             raise FileOperationError(diagnostics or f"SFTP exited with status {result.returncode}", file_error_code(diagnostics, result.returncode))
@@ -741,9 +748,10 @@ class SSHRunner:
             latency_ms=latency,
             error_code=None,
             message="SFTP connection succeeded",
+            expected_username=server["username"],
             expected_endpoint=(server["hostname"], server["port"]),
         )
-        if (connection["hostname"], connection["port"]) != (server["hostname"], server["port"]):
+        if any(connection[field] != server[field] for field in ("hostname", "port", "username")):
             raise FileOperationError("host address changed during the file operation; retry", "unreachable")
         if operation_failed:
             raise FileOperationError(diagnostics or "remote directory operation failed", file_error_code(diagnostics))
@@ -1713,6 +1721,28 @@ class SSHRunner:
             "latency_ms": round((time.monotonic() - start) * 1000),
         }
 
+    def heartbeat(self, server: dict[str, Any], config: Path, *, timeout: int, cancel: threading.Event) -> str | None:
+        """Run the same SSH login check as test(), without metadata collection."""
+        from .execution import capture_command
+
+        environment = self._environment(server)
+        if not environment.get("SSM_ASKPASS_MAP"):
+            environment["SSH_ASKPASS_REQUIRE"] = "never"
+        command = [
+            self.ssh_binary, "-F", str(config), "-n", "-T",
+            "-o", "StrictHostKeyChecking=yes", "-o", "NumberOfPasswordPrompts=1",
+            "-o", f"ConnectTimeout={timeout}", "-o", "ConnectionAttempts=1",
+            "-o", "GSSAPIAuthentication=no", "-o", "LogLevel=ERROR", server["alias"], "true",
+        ]
+        try:
+            result = capture_command(command, env=environment, timeout=timeout, cancel=cancel,
+                                     stdout_limit=16384, stderr_limit=16384)
+        except subprocess.TimeoutExpired:
+            return "timeout"
+        except OSError:
+            return "ssh-not-found"
+        return classify_error(result.stderr, result.returncode) if result.returncode else None
+
     def test(self, identifier: str, *, timeout: int = 8) -> dict[str, Any]:
         server = self.database.get_server(identifier)
         command = self._base_command(server, timeout=timeout)
@@ -1751,6 +1781,7 @@ class SSHRunner:
             latency_ms=latency,
             error_code=error_code,
             message=message,
+            expected_username=server["username"],
             expected_endpoint=(server["hostname"], server["port"]),
         )
         observation = collect_probe_metadata(
@@ -2080,11 +2111,29 @@ class SSHRunner:
             "checks": checks,
         }
 
+    def _record_session(self, server: dict[str, Any], code: int, error: str | None = None) -> None:
+        # A remote program's own failure or timeout says nothing about reachability.
+        # Neither its output nor the duration of the command belongs in a ping.
+        if code != 0 and (code != 255 or error in (None, "ssh-failed")):
+            return
+        try:
+            self.database.record_test(
+                server["id"], status="ok" if code == 0 else "failed", latency_ms=None,
+                error_code=error, message="SSH session succeeded" if code == 0 else "SSH connection failed",
+                expected_endpoint=(server["hostname"], server["port"]), expected_username=server["username"],
+            )
+        except (DatabaseError, sqlite3.Error, OSError):
+            # A deleted profile or a failed metadata write must not turn an
+            # already completed command into an apparent failure to retry.
+            pass
+
     def connect(self, identifier: str, *, timeout: int = 12) -> int:
         server = self.database.get_server(identifier)
         command = self._base_command(server, timeout=timeout)
         interactive = sys.stdin.isatty() and sys.stdout.isatty()
-        return subprocess.call(literal_config_args(command), env=self._environment(server, host_key_confirmation=interactive))
+        code = subprocess.call(literal_config_args(command), env=self._environment(server, host_key_confirmation=interactive))
+        self._record_session(server, code)
+        return code
 
     def execute(
         self,
@@ -2153,4 +2202,5 @@ class SSHRunner:
             output["stderr"] = redact(stderr)
             if result.returncode:
                 output["error_code"] = classify_error(stderr, result.returncode)
+        self._record_session(server, result.returncode, output.get("error_code"))
         return output

@@ -1,0 +1,158 @@
+"""The monitoring service is opt-in, bounded, and owns only its own work."""
+from concurrent.futures import ThreadPoolExecutor
+import json
+import os
+from pathlib import Path
+import socket
+import threading
+import time
+import uuid
+
+import pytest
+
+from ssh_server_manager.cli import main
+from ssh_server_manager.db import ConflictError, Database
+from ssh_server_manager.heartbeat import HeartbeatService
+from ssh_server_manager.operations import CancellationToken
+from ssh_server_manager.ssh_runner import SSHRunner
+
+
+@pytest.fixture
+def db(tmp_path, monkeypatch):
+    for key in ("DATA_DIR", "RUNTIME_DIR", "MANAGED_SSH_CONFIG", "ORIGINAL_SSH_CONFIG"):
+        monkeypatch.setenv("SSM_" + key, str(tmp_path / key))
+    return Database()
+
+
+def add(db, alias, **kwargs):
+    return db.create_server(alias=alias, hostname="127.0.0.1", username="fixture", **kwargs)
+
+
+@pytest.fixture
+def cli(capsys):
+    def run(*args, code=0):
+        assert main(["heartbeat", *args, "--json"]) == code
+        return json.loads(capsys.readouterr().out)
+    return run
+
+
+def test_local_status_conflicts_and_validation_never_start_connections(db, cli, monkeypatch):
+    add(db, "one")
+    service = HeartbeatService(db)
+    service.directory.mkdir(mode=0o700)
+    # A recycled PID without a lock never authorizes killing anything.
+    service._publish({"running": True, "pid": os.getpid(), "run_id": uuid.uuid4().hex})
+
+    def denied(*_a, **_kw):
+        pytest.fail("unexpected process or network access")
+
+    monkeypatch.setattr("subprocess.Popen", denied)
+    monkeypatch.setattr("socket.getaddrinfo", denied)
+    monkeypatch.setattr("os.kill", denied)
+    assert not cli("status")["running"] and not cli("stop")["running"]
+    for args in (["--interval", "4"], ["--interval", "241"], ["--concurrency", "5"],
+                 ["--timeout", "0"], ["--interval", "5", "--timeout", "8"],
+                 ["--host", "one", "--host", "missing"]):
+        assert not cli("start", *args, code=2)["ok"]
+    assert db.get_server("one")["last_test_at"] is None
+
+
+def test_stop_cancels_real_blocked_check_and_restart_has_a_new_identity(db, cli):
+    service = HeartbeatService(db)
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        listener.settimeout(10)
+        target = add(db, "pending", port=listener.getsockname()[1])
+        try:
+            first = cli("start", "--host", "pending", "--host", target["id"], "--timeout", "30")
+            assert first["running"] and first["host_ids"] == [target["id"]]
+            with listener.accept()[0] as connection:
+                assert cli("status")["pid"] == first["pid"]
+                assert cli("start", code=2)["error"] == "ConflictError"
+                with pytest.raises(ConflictError):
+                    service.stop(started_at="old instance")
+                start = time.monotonic()
+                assert not cli("stop")["running"]
+                assert time.monotonic() - start < 8
+                connection.settimeout(3)
+                # Only the SSH greeting may have arrived before cancellation.
+                while connection.recv(4096):
+                    pass
+            assert db.get_server("pending")["last_test_at"] is None
+            db.delete_server("pending")
+            second = cli("start")
+            assert second["host_ids"] is None and second["started_at"] != first["started_at"]
+            with pytest.raises(ConflictError):
+                service.stop(started_at=first["started_at"])
+        finally:
+            service.stop()
+    assert not cli("status")["running"]
+
+
+def test_sweeps_bound_concurrency_pause_failed_hops_and_track_inventory(db, monkeypatch):
+    for alias in ("one", "two", "three", "gate"):
+        add(db, alias)
+    add(db, "via", proxy_jumps=["gate"])
+    monitor = HeartbeatService(db)
+    runner, token = SSHRunner(db), CancellationToken()
+    active, peak, calls = 0, 0, []
+    lock = threading.Lock()
+
+    def fake(host, config, **kwargs):
+        nonlocal active, peak
+        policy = config.read_text()
+        assert "StrictHostKeyChecking yes" in policy and "ControlPath none" in policy
+        assert "PermitLocalCommand no" in policy and "ClearAllForwardings yes" in policy
+        with lock:
+            calls.append(host["alias"])
+            active += 1
+            peak = max(active, peak)
+        time.sleep(.03)
+        with lock:
+            active -= 1
+        return "host-key-untrusted" if host["alias"] == "gate" else None
+
+    monkeypatch.setattr(runner, "heartbeat", fake)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        def sweep(ids=None):
+            calls.clear()
+            return monitor.sweep(runner, pool, token, timeout=3, host_ids=ids)
+
+        first = sweep()
+        assert peak == 2 and first["checked"] == 4 and first["failed"] == 1
+        assert "via" not in calls and len(first["paused_ids"]) == 2
+        original = db.get_server("one")
+        db.delete_server("one")
+        add(db, "one")
+        add(db, "new")
+        assert sweep()["checked"] == 4
+        assert "new" in calls and "gate" not in calls and "via" not in calls
+        assert sweep([original["id"]])["checked"] == 0 and not calls
+        db.record_test("gate", status="ok", latency_ms=1, error_code=None, message="verified")
+        assert sweep([db.get_server("via")["id"]])["checked"] == 1 and calls == ["via"]
+    assert not Path(os.environ["SSM_MANAGED_SSH_CONFIG"]).exists()
+    assert not list(Path(os.environ["SSM_RUNTIME_DIR"]).glob("heartbeat-*"))
+
+
+def test_heartbeat_cannot_overwrite_newer_tests_edits_or_recreated_hosts(db):
+    initial = add(db, "host")
+    assert db.record_heartbeat(initial, latency_ms=3, error_code=None)
+    success = db.get_server("host")
+    assert success["updated_at"] == initial["updated_at"]
+    assert success["last_success_at"] and success["last_test_at"] == success["last_success_at"]
+    assert db.record_heartbeat(success, latency_ms=8, error_code="connection-refused")
+    failure = db.get_server("host")
+    assert failure["last_success_at"] == success["last_success_at"]
+    assert not db.record_heartbeat(success, latency_ms=10, error_code=None)
+    db.record_test("host", status="ok", latency_ms=1, error_code=None, message="manual")
+    assert not db.record_heartbeat(failure, latency_ms=10, error_code="timeout")
+    assert db.get_server("host")["last_test_message"] == "manual"
+    prior = db.get_server("host")
+    db.update_server("host", username="other")
+    assert not db.record_heartbeat(prior, latency_ms=8, error_code=None)
+    assert db.get_server("host")["last_success_at"] is None
+    db.delete_server("host")
+    add(db, "host")
+    assert not db.record_heartbeat(initial, latency_ms=3, error_code=None)
+    assert db.get_server("host")["last_test_at"] is None

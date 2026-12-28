@@ -40,6 +40,43 @@ secret authorization. Secret fields are not saved in URLs, browser storage or
 dialog-history metadata. Do not capture credential input, reveal views, launch
 URLs, cookies or tokens in screenshots or browser traces.
 
+## Activity and recovery
+
+Use **More actions** on a row or open its details. **Run check** signs in
+over SSH. **Browse files** reads the remote directory. **Connect** and
+**Run command** show a command to review and copy into your terminal.
+Copying is local. The terminal uses your saved route and identity. **Tunnels**
+and **Audit** open local records scoped to the selected alias.
+
+Press **/** to search, **F** to focus tag filters, **↓** to select a row and
+**Enter** to open details. On a selected row, **B** browses files, **T**
+checks SSH, **D** runs diagnosis, **E** edits metadata and **L** reviews tags.
+**C** copies the connection command when details are visible. **Escape**
+closes a dialog or leaves search. Under **Saved filters & recent hosts**,
+save up to ten combinations of tag, status and grouping. Free text stays
+out of browser storage. **Last check failed** includes older failed checks.
+
+To replace tags, select up to 64 profiles, choose **Edit tags**, inspect
+every before/after pair and confirm once. A changed alias, removed host or
+changed tag list cancels the entire update. Refresh before trying again.
+The result separates changed and unchanged profiles. A failed refresh
+after saving or importing can be retried without submitting the change again.
+
+An unchecked host has no result. Active checks show elapsed time and a
+cancel control. Session counts include other work in the same session.
+After cancellation, the client stops waiting immediately. An SSH check
+may already have finished. Review the last heartbeat, last failure and
+local audit before another request. A failed observation can leave an older
+system snapshot on screen. Facts, Ports and Audit are labeled stale after
+one minute. Check freshness is separate and lasts five minutes.
+
+Audit filters include host, event group, time range and result.
+**Unconfirmed** means no final result was recorded on that event.
+An execution request and its exit code are separate events. A connection
+request alone cannot establish success. **Review close** in Ports shows
+the affected process and the command to preview before closing in a terminal.
+See [recovery steps](security.md#recover-a-connection).
+
 ## Hosts and host details
 
 ![Hosts inventory using disposable fixture data](https://xiayh0107.github.io/hoploom/assets/ui-hosts.png)
@@ -50,9 +87,96 @@ the loaded inventory. Group by route or tag, select hosts for a bounded batch
 check, and customize row actions. Hide details to conceal endpoint, username,
 credential and notes in both displayed rows and search matches.
 
-Add, edit, duplicate and remove hosts explicitly. Import OpenSSH aliases by
-previewing the source config first; replacing a matching alias requires the
-explicit overwrite selection. The preview shows authentication warnings,
+The **Heartbeat** column pairs the latest status with the time of the last
+successful connection. Open **Connection → Last heartbeat** for the full
+timestamp. Status expires after five minutes even while the page stays open.
+**Run check** refreshes it. A refused connection can be unreachable from this
+device, while a rejected credential or unknown host key is a failed check.
+Use the status filter to find stale, unreachable or failed hosts separately.
+
+For continuous updates open **Heartbeat · Off**. Select rows first to limit
+monitoring to those profiles. With no rows selected the service includes
+every saved host and future additions, even when a search filter is active.
+Review the interval and timeout, then choose **Start heartbeat**. The worker
+uses strict SSH checks and runs `true` with each host's configured login.
+It keeps running when the browser closes. The Hosts page reads local
+changes every two seconds while active and visible. Recent heartbeats show
+the local time down to seconds. Returning to the tab fetches changes.
+
+Open **Heartbeat** again for counts from the latest batch and paused hosts. Resolve
+authentication or host-key failures, check affected jump hosts first and
+use **Run check** to verify recovery. **Stop heartbeat** cancels monitoring
+without clearing the last successful times. See [CLI controls](cli.md#background-heartbeats).
+
+**Start at login** is off by default. Turn it on to resume monitoring when
+you sign in to macOS, Linux or Windows. With the service running, it saves
+that worker's hosts and schedule. Otherwise it saves the selection and
+interval shown in the dialog. The switch shows the saved settings separately
+so you can review them even after changing the selection. To replace them,
+turn the switch off and back on with the desired settings. Starting and
+stopping now leaves the [login setting](cli.md#start-at-login) unchanged.
+
+#### Heartbeat settings for selected hosts
+
+Open a host's **Connection → Heartbeat settings** or select up to 64 rows
+in **Hosts** and click **Heartbeat settings**. In a batch, every field starts
+on **Keep current**. Change just the fields you want to apply to everyone.
+
+| Field | Choices |
+| --- | --- |
+| Heartbeat interval | **Custom** for 5–240 seconds, or **Default** for the worker's interval |
+| Failure threshold | **Custom** for 1–30 consecutive network failures, or **Default** for the inventory threshold |
+| Offline and recovery alerts | **On**, **Off** or **Default** for the inventory setting |
+| Desktop notifications | **On**, **Off** or **Default**. Delivery also requires alerts on that host. |
+
+For example, to alert after two failures without changing how often each host
+is checked, set only **Failure threshold** to **Custom** and enter `2`.
+Review each row under **After saving**. Choose **Save changes** for one host
+or **Apply to … hosts** for a batch. **Reset to defaults** stages a reset of
+all four fields for the selected hosts. Save to confirm or cancel to discard.
+
+The running worker picks up edits, and the same overrides apply at the next
+login. Saving never starts monitoring or adds a host to its scope. If a host
+was removed or another client edited host settings, reopen the dialog to
+review the changes. The failed batch leaves every selection untouched.
+
+#### Offline and recovery alerts
+
+Open **Hosts → Heartbeat → Alerts** and switch on **Offline & recovery alerts**.
+Enter a whole number from 1 to 30 under **Consecutive failures** and click
+**Apply**. The default is three. These controls set the inventory defaults.
+Individual host settings take priority. Each monitored host has its own counter.
+Switches save immediately and the next check uses the new settings. Use
+**Monitoring** to start the service if needed.
+
+A web notification appears once when the threshold is reached and once when
+SSH succeeds again. Login and host key errors do not count toward an outage.
+The alert count in the toolbar shows unresolved outages. **Recent alerts**
+keeps up to 50 events with local timestamps. Reloading the page never replays
+that history. Turning off alerts resets counters and unresolved outages on
+hosts whose alerts become disabled. Hosts with alerts set to **On** keep notifying.
+
+Opt in to **Desktop notifications** to show host aliases outside the browser
+while the worker runs. Both switches start off. System notification permissions
+and desktop support affect delivery. See [alert settings and platform support](cli.md#offline-and-recovery-alerts).
+
+In host details, choose **Set as default** for future tasks or **Clear default**
+to remove that preference. The **Default host** filter locates the saved choice.
+After a failed check, **Choose another host** opens the selected profile
+locally. It leaves the default alone and waits for your next action.
+**Remove host…** explains which bindings, directories, tunnels and selections
+will be removed. Approving removal leaves credentials and the remote machine
+intact. A profile used as a jump host must be detached from its routes first.
+
+For a [first connection](quickstart.md), **Import personal hosts** opens
+an OpenSSH preview. **Add a GPU node** and **Connect through a bastion** open
+the host editor. Use a trusted config only. A conflict is skipped unless you
+explicitly select replacement. If the plan changes, preview again before
+applying. Under **Import results** select an alias and choose **Review host**.
+Use **Edit → New credential**, save the identity and then **Save host**.
+**Run check** makes the first explicit test login.
+
+The preview shows authentication warnings,
 configured IdentityFile paths and the source config retained as an OpenSSH
 fallback. Import does not create credentials or verify login; overwrite keeps
 existing credential bindings and notes. The host editor supports ordered managed or
@@ -130,6 +254,12 @@ source before confirming. Saved passwords remain supplied by the vault.
 Web checks do not accept keys, and changed or revoked keys require investigation.
 
 ## Files and saved directories
+
+Returning to a previously opened file page through browser history requires
+**Browse files** before a new SFTP read. A missing target asks for a new
+selection. Canceling a download stops local delivery. If an upload reached
+the host, check its destination and size before retrying. The transfer dock
+tracks progress independently of the current page.
 
 Above 200 hosts, the inventory renders the visible rows plus eight buffered
 rows at each end. Keyboard navigation keeps its host identity and scrolls to
@@ -414,10 +544,9 @@ Rows name what happened ("Ran a command", "Secret revealed", "Reveal refused")
 and keep the technical half in monospace: the command line, or the tunnel and
 forward. The page shows the credential *label* and slot for a reveal, never a
 value — the API type has no value field at all — and a recorded command whose
-credentials were masked is marked `MASKED`. Filters are event group, host and
-range; the range becomes the `since` query parameter rather than client-side
-slicing, so a long log is never shipped to the browser in full. Like Ports, the
-page is GET-only.
+credentials were masked is marked `MASKED`. Result, scoped host and time
+range use server filters before the row limit. Search and group chips work
+on the returned rows. Like Ports, the page is GET-only.
 
 Credentials completes the Paper pass: the list filters with an All/Key/Password
 segmented control, inline kind chips and per-credential host counts; the detail

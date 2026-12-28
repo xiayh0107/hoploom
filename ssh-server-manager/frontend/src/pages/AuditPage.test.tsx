@@ -72,7 +72,7 @@ it('filters by event group, by host, and by free text', async () => {
   expect(screen.getByText('Tunnel opened')).toBeTruthy();
   expect(screen.queryByText('Ran a command')).toBeNull();
 
-  fireEvent.change(screen.getByLabelText('Filter by host'), {target: {value: 'any'}});
+  fireEvent.change(screen.getByLabelText('Filter by host'), {target: {value: ''}});
   fireEvent.change(screen.getByLabelText('Search events'), {target: {value: 'psql'}});
   expect(screen.getByText('MASKED')).toBeTruthy();
   expect(screen.queryByText('Tunnel opened')).toBeNull();

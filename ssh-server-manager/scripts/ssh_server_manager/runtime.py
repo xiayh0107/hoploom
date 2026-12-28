@@ -97,7 +97,7 @@ def _ui_state_path() -> Path:
     return runtime_dir() / "ui-state.json"
 
 
-class _RuntimeLock:
+class RuntimeLock:
     """Exclusive OS lock held for one managed runtime's whole lifetime.
 
     The status record alone cannot serialize two launches that both pass the
@@ -106,11 +106,12 @@ class _RuntimeLock:
     is never deleted: unlinking it would let a later launch lock a new inode.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, path: Path) -> None:
+        self.path = path
         self._descriptor: int | None = None
 
     def acquire(self) -> bool:
-        descriptor = os.open(runtime_dir() / "ui.lock", os.O_RDWR | os.O_CREAT, 0o600)
+        descriptor = os.open(self.path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
         try:
             if os.name == "nt":
                 import msvcrt
@@ -294,7 +295,7 @@ class LocalRuntime:
         self._thread: threading.Thread | None = None
         self._error: BaseException | None = None
         self._owns_state = False
-        self._lock = _RuntimeLock()
+        self._lock = RuntimeLock(runtime_dir() / "ui.lock")
 
     @property
     def launch_url(self) -> str:

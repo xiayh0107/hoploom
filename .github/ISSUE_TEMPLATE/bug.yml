@@ -1,0 +1,54 @@
+name: Report a Hoploom problem
+description: Describe one reproducible task with sanitized local diagnostics.
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use a fictional alias and a minimal example. Omit passwords, tokens, private keys,
+        launch URLs, cookies, endpoints, inventory exports, traces, screenshots and full output.
+        Follow the repository security policy for a suspected vulnerability.
+  - type: input
+    id: versions
+    attributes:
+      label: System and versions
+      description: OS, CPU, Python version, Hoploom version and installation method. Include the client and plugin versions if applicable.
+      placeholder: Linux arm64, Python 3.13, Hoploom 0.12.1, pipx
+    validations:
+      required: true
+  - type: dropdown
+    id: stage
+    attributes:
+      label: First failing step
+      options:
+        - Installation or update
+        - Local doctor check
+        - Import or host selection
+        - Credential or host key
+        - SSH login or execution
+        - Files or port forwarding
+        - Heartbeat or notification
+        - Web UI or Agent integration
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: category
+    attributes:
+      label: Failed check, error code and suggested next step
+      description: Copy only the field names or codes from doctor or task JSON. Leave blank if unavailable.
+      placeholder: dns-failed, check-dns
+  - type: textarea
+    id: repro
+    attributes:
+      label: Sanitized steps, expected and observed result
+      description: Include approximate host count and duration for performance issues. Describe whether the action may already have run.
+    validations:
+      required: true
+  - type: checkboxes
+    id: review
+    attributes:
+      label: Privacy review
+      options:
+        - label: I removed secrets, access links, session data and raw output.
+          required: true

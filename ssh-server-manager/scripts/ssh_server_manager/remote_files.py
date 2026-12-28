@@ -38,6 +38,11 @@ def validate_web_file_path(value: str) -> str:
 def file_error_code(stderr: str, returncode: int = 0) -> str:
     """Classify file failures without returning arbitrary remote diagnostics."""
     value = stderr.casefold()
+    if any(item in value for item in ("host key verification failed", "no host key is known",
+                                      "remote host identification has changed")):
+        return "host-key-untrusted"
+    if "could not resolve hostname" in value or "name or service not known" in value:
+        return "dns-failed"
     if "timed out" in value or "timeout" in value:
         return "timeout"
     if "not a directory" in value:

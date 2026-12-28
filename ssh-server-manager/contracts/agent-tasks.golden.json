@@ -1,0 +1,38 @@
+[
+  {
+    "cli": ["server","list","--task-json"],
+    "tool": "list_hosts",
+    "arguments": {},
+    "expected": {"target":[],"action":"server.list","status":"succeeded","error_code":null,"retryable":false,"next_step":"none"}
+  },
+  {
+    "cli": ["server","test","direct","--task-json"],
+    "tool": "test_host",
+    "arguments": {"host":"direct"},
+    "expected": {"target":["direct"],"action":"server.test","status":"succeeded","error_code":null,"retryable":false,"next_step":"none"}
+  },
+  {
+    "cli": ["exec","direct","--task-json","--","true"],
+    "tool": "run_command",
+    "arguments": {"host":"direct","command":["true"]},
+    "expected": {"target":["direct"],"action":"exec","status":"succeeded","error_code":null,"retryable":false,"next_step":"none"}
+  },
+  {
+    "cli": ["get","direct:/existing.txt","copy.txt","--task-json"],
+    "tool": null,
+    "arguments": {},
+    "expected": {"target":["direct"],"action":"file.transfer","status":"succeeded","error_code":null,"retryable":false,"next_step":"none"}
+  },
+  {
+    "cli": ["tunnel","status","--server","direct","--task-json"],
+    "tool": "list_tunnels",
+    "arguments": {"host":"direct"},
+    "expected": {"target":["direct"],"action":"tunnel.status","status":"succeeded","error_code":null,"retryable":false,"next_step":"none"}
+  },
+  {
+    "cli": ["skill","resolve","direct","--task-json"],
+    "tool": "host_skills",
+    "arguments": {"hosts":["direct"]},
+    "expected": {"target":["direct"],"action":"skill.resolve","status":"succeeded","error_code":null,"retryable":false,"next_step":"none"}
+  }
+]

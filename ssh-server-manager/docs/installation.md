@@ -128,7 +128,20 @@ success. If the main CLI cannot import, use
 `python -m ssh_server_manager.dependencies plan --json` from the Skill's
 `scripts/` directory.
 
+After local checks pass, follow the [first connection guide](quickstart.md)
+or open **Hosts** with `hoploom ui`. For help, report only versions,
+installation method, the first failing stage, check name and error code.
+Never share raw doctor output, paths, launch links, tokens, cookies or
+credentials. Use the [sanitized issue form](https://github.com/xiayh0107/hoploom/issues/new?template=bug.yml)
+for ordinary bugs. Follow the [security policy](security.md#reporting) for
+security issues.
+
 ## Uninstall
+
+Before removing an installation, finish active transfers. If login startup
+is enabled, turn it off in **Hosts → Heartbeat**. Stop monitoring and the
+Web UI before removing their launchers. Check for active forwards and
+coordinate any interruption with their users.
 
 - `pipx uninstall hoploom` (or `uv tool uninstall`)
 - Data lives in a platform data directory (`hoploom doctor` prints the
@@ -157,7 +170,7 @@ With the Web UI and other hoploom processes stopped, copy `manager.db` to a
 private backup directory. Keep the OS vault entries and referenced private-key
 files in place; the database contains references and metadata, not their secrets.
 Opening the database migrates supported older schemas, including schema 5
-(0.8.0), development schema 6 and schema 7, to schema 8
+(0.8.0) and schemas 6 through 9, to schema 10
 transactionally. IDs, routes, tags, notes, directories, Skills and reveal settings
 are preserved. A newer unsupported schema is rejected. To return to 0.8.0, stop
 all processes and restore the pre-upgrade database backup before starting it.

@@ -2,7 +2,7 @@
 """Upgrade a populated, released 0.8.0 installation in a disposable environment.
 
 Download the actual published wheel, seed schema 5 through its own database API,
-then replace the old distribution and verify schema 9 without losing data.
+then replace the old distribution and verify schema 10 without losing data.
 This never opens the OS credential vault, reads user state, or connects to SSH.
 """
 from __future__ import annotations
@@ -22,7 +22,7 @@ from pathlib import Path
 
 RELEASE = "0.8.0"
 LEGACY_SCHEMA = 5
-CANDIDATE_SCHEMA = 9
+CANDIDATE_SCHEMA = 10
 FIXTURE_PASSWORD = "disposable-upgrade-fixture-password"
 LEGACY_TABLES = (
     "credentials", "servers", "settings", "webauthn_credentials",
@@ -169,6 +169,9 @@ def worker(mode: str, root: Path, expected_version: str) -> None:
         with closing(database.connect()) as connection:
             require(connection.execute("PRAGMA user_version").fetchone()[0] == CANDIDATE_SCHEMA,
                     f"Upgrade did not reach schema {CANDIDATE_SCHEMA}")
+            for table in ("heartbeat_streaks", "heartbeat_events"):
+                require(connection.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0,
+                        "Pre-upgrade host results created heartbeat alerts")
             baseline = json.loads((root / "baseline.json").read_text(encoding="utf-8"))
             for table, saved in baseline.items():
                 quoted = ", ".join('"' + column.replace('"', '""') + '"' for column in saved["columns"])

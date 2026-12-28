@@ -1,4 +1,5 @@
 import {useMemo, useState} from 'react';
+import {SnapshotStatus} from '../TaskStatus';
 import {useResource} from '../hooks';
 import type {Host, Tunnel} from '../types';
 import {Badge, Button, EmptyState, ErrorNotice, Icon, PageHeader} from '../ui';
@@ -14,10 +15,10 @@ const kindLabel = (kind: string | null) => (kind && KIND_LABEL[kind]) || 'UNKNOW
  * liveness signal comes from the server, which reads the process table — a
  * reload cannot invent a running tunnel.
  */
-export default function PortsPage({hosts}: {hosts: Host[]}) {
-  const {data: tunnels, error, loading, reload} = useResource<Tunnel[]>('/tunnels');
+export default function PortsPage({hosts, host}: {hosts: Host[]; host?: Host}) {
+  const {data: tunnels, error, loading, reload, at} = useResource<Tunnel[]>('/tunnels');
   const [query, setQuery] = useState(''), [kind, setKind] = useState('all'), [state, setState] = useState('any');
-  const rows = tunnels || [];
+  const rows = useMemo(() => (tunnels || []).filter(row => !host || row.server === host.alias), [tunnels, host]);
   const counts = useMemo(() => ({
     all: rows.length,
     local: rows.filter(row => row.kind === 'local').length,
@@ -43,8 +44,10 @@ export default function PortsPage({hosts}: {hosts: Host[]}) {
     <PageHeader eyebrow="Network" title="Ports" description={`${counts.all} saved · ${counts.running} running on this machine · ${counts.orphan} orphaned process · forwards stay on loopback unless you change the bind address`}>
       <Button onClick={() => void reload()} disabled={loading}><Icon name="refresh"/>{loading ? 'Refreshing…' : 'Refresh'}</Button>
     </PageHeader>
+    <SnapshotStatus at={at} loading={loading} error={error}/>
     <ErrorNotice error={error}/>
 
+    {host && <p>Forwards for <strong>{host.alias}</strong> · <a href="#/ports">All hosts</a></p>}
     <div className="toolbar">
       <label className="search-box"><Icon name="search"/><input aria-label="Search tunnels" placeholder="Search tunnel, host, or port" value={query} onChange={event => setQuery(event.target.value)}/></label>
       <div className="segmented" aria-label="Forward kind">{[
@@ -96,6 +99,10 @@ export default function PortsPage({hosts}: {hosts: Host[]}) {
                 <div className="cell-stack">
                   <span className="cell-title"><span className={`status-dot ${stateTone(tunnel)}`} aria-hidden="true"/><span className={tunnel.orphan ? 'danger-text' : undefined}>{stateLabel(tunnel)}</span></span>
                   <small className="muted">{stateDetail(tunnel)}</small>
+                  {tunnel.running && <details><summary>Review close</summary>
+                    <p>Closing interrupts clients of this forward and keeps the profile. Check the target in your terminal first.</p>
+                    <code>hoploom tunnel close {tunnel.id} --preview</code>
+                  </details>}
                 </div>
               </td>
               <td>{listeningLabel(tunnel)}</td>

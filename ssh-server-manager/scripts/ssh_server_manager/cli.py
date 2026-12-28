@@ -10,10 +10,11 @@ import re
 import shutil
 import subprocess
 import sys
+import uuid
 from pathlib import Path
 from typing import Any, Sequence
 
-from . import __version__, dependencies
+from . import __version__, dependencies, task_results
 from .application import ApplicationServices, CredentialApplicationService
 from .db import ConflictError, Database, DatabaseError, NotFoundError
 from .geoip import capability as geoip_capability
@@ -55,6 +56,11 @@ def emit(value: Any, *, as_json: bool = False) -> None:
 def format_item(item: Any) -> str:
     if not isinstance(item, dict):
         return str(item)
+    if "availability" in item and "hostname" not in item:
+        flags = ("  default" if item["is_default"] else "") + ("  selected" if item.get("is_selected") else "")
+        error = f"  last_error={item['last_test_error_code']}" if item.get("last_test_error_code") else ""
+        return (f"{item['alias']:<22} {item['availability']:<12} "
+                f"heartbeat={item['last_heartbeat_at'] or 'never'}{flags}{error}")
     if "hostname" in item:
         credential = item.get("credential_label") or "OpenSSH default"
         jumps = ",".join(item.get("proxy_jumps", [])) or "-"
@@ -228,7 +234,33 @@ def add_json_option(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--json", action="store_true", help="emit machine-readable JSON")
 
 
+def add_task_option(parser: argparse.ArgumentParser, action: str) -> None:
+    parser.add_argument("--task-json", dest="task_action", action="store_const", const=action,
+                        help="return a minimal task summary with a safe recovery action, omitting raw output")
+
+
+def _task_targets(args: argparse.Namespace) -> list[str]:
+    if args.task_action == "skill.resolve":
+        return args.servers
+    target = getattr(args, "alias", None) or getattr(args, "server", None)
+    return [target] if target else []
+
+
+def emit_result(args: argparse.Namespace, result: Any) -> None:
+    if getattr(args, "task_action", None):
+        result = task_results.summary(args.task_action, result, _task_targets(args))
+    emit(result, as_json=args.json)
+
+
+def add_execution_target(parser: argparse.ArgumentParser) -> None:
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument("alias", nargs="?", help="saved host alias or ID")
+    target.add_argument("--default", action="store_true", help="use the saved default host")
+    target.add_argument("--session", metavar="NAME", help="use this conversation's selected host")
+
+
 def add_transfer_options(parser: argparse.ArgumentParser) -> None:
+    add_task_option(parser, "file.transfer")
     parser.add_argument("--force", action="store_true", help="overwrite an existing local file")
     parser.add_argument(
         "--timeout", type=int, default=120, help="seconds to allow for the transfer (default 120)"
@@ -298,10 +330,63 @@ def build_parser(prog: str = "hoploom") -> argparse.ArgumentParser:
     )
     add_json_option(ui)
 
+    heartbeat = commands.add_parser("heartbeat", help="manage background SSH checks for saved environments")
+    heartbeats = heartbeat.add_subparsers(dest="heartbeat_command", required=True)
+    start_monitor = heartbeats.add_parser("start", help="check all saved hosts (including future additions) or selected hosts")
+    autostart = heartbeats.add_parser("autostart", help="manage startup at user login, independently of the running worker")
+    login = autostart.add_subparsers(dest="login_command", required=True)
+    enable_monitor = login.add_parser("enable", help="start at next login for all hosts or the selected hosts")
+    policy = heartbeats.add_parser("policy", help="inspect or change heartbeat settings for selected hosts")
+    policy.add_argument("--host", action="append", required=True, metavar="ALIAS", help="repeat for up to 64 hosts")
+    policy.add_argument("--interval", metavar="SECONDS|default", help="5–240 seconds or the worker interval")
+    policy.add_argument("--failures", metavar="COUNT|default", help="1–30 consecutive failures or the inventory default")
+    for flag in ("--alerts", "--desktop"):
+        policy.add_argument(flag, choices=("on", "off", "default"))
+    policy.add_argument("--reset", action="store_true", help="restore all four defaults for the named hosts")
+    add_json_option(policy)
+    alerts = heartbeats.add_parser("alerts", help="manage inventory defaults for outage and recovery notifications")
+    policies = alerts.add_subparsers(dest="alert_command", required=True)
+    enable_alerts = policies.add_parser("enable", help="enable offline and recovery alerts without starting checks")
+    enable_alerts.add_argument("--failures", type=int, help="consecutive network failures (1–30, initially 3)")
+    enable_alerts.add_argument("--desktop", action="store_true", help="also show host aliases in desktop notifications")
+    for command in (enable_alerts, policies.add_parser("status", help="read alert settings and recent events"),
+                    policies.add_parser("disable", help="turn off alerts for hosts following the inventory default")):
+        add_json_option(command)
+    for command in (start_monitor, enable_monitor):
+        command.add_argument("--host", dest="identifiers", action="append", metavar="ALIAS",
+                             help="check only this host, repeat to select more")
+        command.add_argument("--interval", type=int, default=30, help="seconds between rounds (5–240, default 30)")
+        command.add_argument("--timeout", type=int, default=5, help="SSH deadline in seconds (1–30, default 5)")
+        command.add_argument("--concurrency", type=int, default=4, help="simultaneous checks (1–4, default 4)")
+    for command in (start_monitor, enable_monitor, login.add_parser("status", help="read login startup settings"),
+                    login.add_parser("disable", help="remove the login item for this inventory"),
+                    heartbeats.add_parser("status", help="read local service status"),
+                    heartbeats.add_parser("stop", help="stop monitoring and cancel its pending checks")):
+        add_json_option(command)
+
+    env = commands.add_parser("env", help="select and inspect registered execution environments")
+    environments = env.add_subparsers(dest="env_command", required=True)
+    env_list = environments.add_parser("list", help="show cached availability and last heartbeat")
+    env_list.add_argument("--session", help="mark this conversation's selection")
+    env_default = environments.add_parser("default", help="show, set or clear the local default")
+    change = env_default.add_mutually_exclusive_group()
+    change.add_argument("alias", nargs="?")
+    change.add_argument("--clear", action="store_true")
+    env_use = environments.add_parser("use", help="switch hosts for one conversation only")
+    env_use.add_argument("alias")
+    env_use.add_argument("--session", help="local conversation label (generated if omitted)")
+    env_current = environments.add_parser("current", help="resolve a conversation or the local default")
+    env_current.add_argument("--session")
+    env_reset = environments.add_parser("reset", help="forget one conversation's selection")
+    env_reset.add_argument("--session", required=True)
+    for command in (env_list, env_default, env_use, env_current, env_reset):
+        add_json_option(command)
+
     server = commands.add_parser("server", help="manage connection profiles")
     server_commands = server.add_subparsers(dest="server_command", required=True)
     server_list = server_commands.add_parser("list")
     add_json_option(server_list)
+    add_task_option(server_list, "server.list")
     server_show = server_commands.add_parser("show")
     server_show.add_argument("alias")
     add_json_option(server_show)
@@ -341,10 +426,11 @@ def build_parser(prog: str = "hoploom") -> argparse.ArgumentParser:
     server_edit.add_argument("--notes")
     add_json_option(server_edit)
 
-    server_remove = server_commands.add_parser("remove")
-    server_remove.add_argument("alias")
-    server_remove.add_argument("--yes", action="store_true")
-    add_json_option(server_remove)
+    for group in (server_commands, environments):
+        remove = group.add_parser("remove", help="remove a saved host and its local bindings")
+        remove.add_argument("alias")
+        remove.add_argument("--yes", action="store_true")
+        add_json_option(remove)
 
     server_import = server_commands.add_parser("import")
     server_import.add_argument("--config")
@@ -353,14 +439,15 @@ def build_parser(prog: str = "hoploom") -> argparse.ArgumentParser:
     add_json_option(server_import)
 
     server_test = server_commands.add_parser("test")
-    server_test.add_argument("alias")
+    add_execution_target(server_test)
     server_test.add_argument("--timeout", type=int, default=8)
     add_json_option(server_test)
+    add_task_option(server_test, "server.test")
 
     server_diagnose = server_commands.add_parser(
         "diagnose", help="run read-only profile, SSH, SFTP, and remote-system checks"
     )
-    server_diagnose.add_argument("alias")
+    add_execution_target(server_diagnose)
     server_diagnose.add_argument("--timeout", type=int, default=8)
     add_json_option(server_diagnose)
 
@@ -403,6 +490,7 @@ def build_parser(prog: str = "hoploom") -> argparse.ArgumentParser:
     )
     skill_resolve.add_argument("servers", nargs="+", metavar="SERVER", help="server alias or id")
     add_json_option(skill_resolve)
+    add_task_option(skill_resolve, "skill.resolve")
     skill_remove = skill_commands.add_parser("remove", help="unregister a Skill without deleting local files")
     skill_remove.add_argument("skill", help="Skill name or id")
     skill_remove.add_argument("--yes", action="store_true")
@@ -537,12 +625,14 @@ def build_parser(prog: str = "hoploom") -> argparse.ArgumentParser:
     add_json_option(tunnel_open)
     tunnel_close = tunnel_commands.add_parser("close", help="stop a running tunnel")
     tunnel_close.add_argument("tunnel", help="profile name, id, or ALIAS:NAME")
+    tunnel_close.add_argument("--preview", action="store_true", help="show the affected forward without stopping it")
     add_json_option(tunnel_close)
     tunnel_status = tunnel_commands.add_parser(
         "status", help="report which saved forwards this machine is running"
     )
     tunnel_status.add_argument("--server", help="only profiles for this host")
     add_json_option(tunnel_status)
+    add_task_option(tunnel_status, "tunnel.status")
     tunnel_remove = tunnel_commands.add_parser(
         "remove", help="forget a forwarding profile, stopping it first if it is open"
     )
@@ -754,7 +844,7 @@ def build_parser(prog: str = "hoploom") -> argparse.ArgumentParser:
         epilog="--mosh needs the mosh client installed and mosh-server on the host; "
         "it uses the same managed config and host-key verification as connect.",
     )
-    connect.add_argument("alias")
+    add_execution_target(connect)
     connect.add_argument("--timeout", type=int, default=12)
     connect.add_argument(
         "--mosh",
@@ -773,7 +863,7 @@ def build_parser(prog: str = "hoploom") -> argparse.ArgumentParser:
     )
 
     execute = commands.add_parser("exec", help="execute a remote command")
-    execute.add_argument("alias")
+    add_execution_target(execute)
     execute.add_argument("--stdin", action="store_true", help="read UTF-8 text from stdin")
     execute.add_argument(
         "--stdin-binary",
@@ -788,6 +878,7 @@ def build_parser(prog: str = "hoploom") -> argparse.ArgumentParser:
         help="run one command string through the remote POSIX sh -lc",
     )
     execute.add_argument("--json", action="store_true")
+    add_task_option(execute, "exec")
 
     config = commands.add_parser("config", help="render managed OpenSSH config")
     config_commands = config.add_subparsers(dest="config_command", required=True)
@@ -1159,6 +1250,32 @@ def _audit_health() -> dict[str, Any]:
     }
 
 
+def _doctor_next_steps(checks: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return safe local actions. Optional components never block the first connection."""
+    guidance = {
+        "vault": ("Unlock the OS credential store for this user, then run doctor again.", "platforms"),
+        "executor": ("Reinstall the matching native wheel, then run doctor again.", "installation"),
+        "audit": ("Check write access to the private audit directory, then run doctor again.", "security"),
+        "tunnels": ("Check write access to the private runtime directory, then run doctor again.", "platforms"),
+    }
+    steps = []
+    for name, check in checks.items():
+        if not isinstance(check, dict) or check.get("ok") or not check.get("required", True):
+            continue
+        command = check.get("dependency_plan")
+        if command:
+            action, page = "Review the local dependency plan before installing missing tools.", "dependencies"
+        else:
+            action, page = guidance.get(name, ("Review the failed local check and run doctor again.", "installation"))
+        steps.append({"check": name, "action": action, "command": command or ["hoploom", "doctor"],
+                      "guide": f"docs/{page}.md"})
+    if not steps:
+        steps.append({"check": "ready", "action": "Open Hosts to preview SSH config or add a host. "
+                      "Choose a credential and run a check only for an authorized target.",
+                      "command": ["hoploom", "ui"], "guide": "docs/quickstart.md"})
+    return steps
+
+
 def run_doctor(database: Database) -> dict[str, Any]:
     from .execution import executor_status
     ssh_path = shutil.which("ssh")
@@ -1219,7 +1336,64 @@ def run_doctor(database: Database) -> dict[str, Any]:
         for item in checks.values()
         if isinstance(item, dict) and item.get("required", True)
     )
+    checks["next_steps"] = _doctor_next_steps(checks)
     return checks
+
+
+def handle_environment(args: argparse.Namespace, services: ApplicationServices) -> int:
+    hosts = services.hosts
+    session = getattr(args, "session", None)
+    if args.env_command == "list":
+        emit(hosts.environments(session), as_json=args.json)
+        return 0
+    if args.env_command == "use":
+        if session is None:
+            session = uuid.uuid4().hex
+        target = hosts.select_target(args.alias, session=session)
+    elif args.env_command == "reset":
+        target = hosts.select_target(None, session=session)
+    elif args.env_command == "current":
+        target = hosts.current_target(session)
+    elif args.alias is not None or args.clear:
+        target = hosts.select_target(args.alias)
+    else:
+        saved = hosts.database.execution_target()
+        target = hosts.environment(saved) if saved else None
+    scope = "session" if session is not None else "default"
+    if args.json:
+        emit({"ok": True, "scope": scope, "session": session, "target": target}, as_json=True)
+    else:
+        print(f"{scope}{' ' + session if session else ''}: {format_item(target) if target else 'none'}")
+    return 0
+
+
+def handle_heartbeat_policy(args: argparse.Namespace, services: ApplicationServices) -> int:
+    fields = {"interval": args.interval, "failure_threshold": args.failures, "enabled": args.alerts,
+              "desktop_enabled": args.desktop}
+    if args.reset and any(value is not None for value in fields.values()):
+        raise ValidationError("Use --reset alone or specify the settings to change.")
+    changes: dict[str, Any] = {}
+    for key, value in fields.items():
+        if args.reset or value == "default":
+            changes[key] = None
+        elif value is not None:
+            if key in ("interval", "failure_threshold"):
+                try:
+                    changes[key] = int(value)
+                except ValueError:
+                    raise ValidationError("Use a whole number or 'default'.") from None
+            else:
+                changes[key] = value == "on"
+    rows = services.heartbeat.host_policies(args.host, changes)
+    if args.json:
+        emit({"ok": True, "hosts": rows}, as_json=True)
+    else:
+        for row in rows:
+            effective = row["effective"]
+            interval = f"{effective['interval']}s" if effective["interval"] else "service interval"
+            channel = "web + desktop" if effective["desktop_enabled"] else "web" if effective["enabled"] else "off"
+            print(f"{row['alias']} · {interval} · failure threshold {effective['failure_threshold']} · alerts {channel}")
+    return 0
 
 
 def handle(args: argparse.Namespace) -> int:
@@ -1261,9 +1435,86 @@ def handle(args: argparse.Namespace) -> int:
             ),
         )
         return 0
+    if args.command == "heartbeat":
+        if args.heartbeat_command == "policy":
+            return handle_heartbeat_policy(args, services)
+        if args.heartbeat_command == "alerts":
+            if args.alert_command == "enable":
+                result = services.heartbeat.configure_alerts(enabled=True, failure_threshold=args.failures,
+                                                            desktop_enabled=args.desktop)
+            elif args.alert_command == "disable":
+                result = services.heartbeat.configure_alerts(enabled=False)
+            else:
+                result = services.heartbeat.alerts()
+            if args.json:
+                emit({"ok": True, **result}, as_json=True)
+            else:
+                policy = result["settings"]
+                mode = "desktop and web" if policy["desktop_enabled"] else "web"
+                print(f"Default heartbeat alerts {'on · ' + mode if policy['enabled'] else 'off'}"
+                      f" · failure threshold {policy['failure_threshold']}")
+                names = {host["id"]: host["alias"] for host in services.database.list_servers()}
+                if result["offline_ids"]:
+                    print("Offline · " + ", ".join(names.get(key, "removed") for key in result["offline_ids"]))
+                if args.alert_command == "status":
+                    for event in result["recent"]:
+                        print(f"{event['occurred_at']} · {names.get(event['host_id'], 'removed')} · {event['kind']}")
+            return 0
+        if args.heartbeat_command == "autostart":
+            startup = services.heartbeat_autostart
+            if args.login_command == "enable":
+                result = startup.configure(enabled=True, identifiers=args.identifiers, interval=args.interval,
+                                           timeout=args.timeout, concurrency=args.concurrency)
+            elif args.login_command == "disable":
+                result = startup.configure(enabled=False)
+            else:
+                result = startup.status()
+            if args.json:
+                emit({"ok": True, **result}, as_json=True)
+            elif not result["supported"]:
+                print("Heartbeat login startup is unavailable on this system.")
+            else:
+                if result["enabled"]:
+                    selected = result["host_ids"]
+                    scope = "all hosts, including future additions" if selected is None else f"{len(selected)} selected hosts"
+                    print(f"Heartbeat at login enabled ({result['backend']}) · {scope} · every {result['interval']}s")
+                else:
+                    print("Heartbeat at login disabled.")
+                if result.get("problem"):
+                    print(result["problem"])
+            return 0
+        if args.heartbeat_command == "start":
+            result = services.heartbeat.start(identifiers=args.identifiers, interval=args.interval,
+                                              timeout=args.timeout, concurrency=args.concurrency)
+        elif args.heartbeat_command == "stop":
+            result = services.heartbeat.stop()
+        else:
+            result = services.heartbeat.status()
+        if args.json:
+            emit({"ok": True, **result}, as_json=True)
+        elif result["running"]:
+            selected = result["host_ids"]
+            scope = "all hosts" if selected is None else f"{len(selected)} selected hosts"
+            state = "stopping" if result.get("stopping") else "running"
+            print(f"Heartbeat {state} (PID {result['pid']}) · {scope} · every {result['interval']}s")
+            print(f"Last round: {result['last_completed_at'] or 'pending'} · {result['checked']} checked"
+                  f" · {result['failed']} failed · {len(result['paused_ids'])} paused")
+            if result["error_code"]:
+                print(f"Service error: {result['error_code']}")
+            if result["paused_ids"]:
+                print("Check credentials and host trust. Run 'hoploom server test ALIAS' to resume a paused host.")
+        else:
+            print("Heartbeat stopped.")
+        return 0
+    if args.command == "env":
+        if args.env_command != "remove":
+            return handle_environment(args, services)
+        args.command, args.server_command = "server", "remove"
+    if getattr(args, "default", False) or getattr(args, "session", None) is not None:
+        args.alias = services.hosts.current_target(args.session)["id"]
     if args.command == "server":
         if args.server_command == "list":
-            emit(services.hosts.list(), as_json=args.json)
+            emit_result(args, services.hosts.list())
         elif args.server_command == "show":
             emit(services.hosts.get(args.alias), as_json=args.json)
         elif args.server_command == "add":
@@ -1325,11 +1576,6 @@ def handle(args: argparse.Namespace) -> int:
         elif args.server_command == "remove":
             if not confirm(f"Remove server {args.alias}?", args.yes):
                 raise DatabaseError("removal cancelled; use --yes for non-interactive removal")
-            from . import tunnels
-
-            # Stop this host's forwards first: deleting the profiles first would
-            # leave the ssh processes holding their ports with nothing to close them.
-            tunnels.close_for_server(database, args.alias)
             result = services.hosts.delete(args.alias)
             emit(result, as_json=args.json)
         elif args.server_command == "import":
@@ -1345,8 +1591,10 @@ def handle(args: argparse.Namespace) -> int:
                     if warning.get("fallback_config"):
                         print(f"  Authentication fallback: {warning['fallback_config']}")
         elif args.server_command == "test":
+            from . import audit
             result = services.diagnostics.test(args.alias, timeout=args.timeout)
-            emit(result, as_json=args.json)
+            audit.record_probe(result, actor="cli")
+            emit_result(args, result if args.task_action else {**result, **services.hosts.recovery(result)})
             return 0 if result["ok"] else 1
         elif args.server_command == "diagnose":
             result = services.diagnostics.diagnose(args.alias, timeout=args.timeout)
@@ -1377,7 +1625,7 @@ def handle(args: argparse.Namespace) -> int:
             result = services.skills.detach(args.skill, args.servers)
         elif args.skill_command == "resolve":
             result = service.resolve(args.servers)
-            emit(result, as_json=args.json)
+            emit_result(args, result)
             return 0 if result["ok"] else 1
         elif args.skill_command == "remove":
             if not confirm(f"Unregister Skill {args.skill}?", args.yes):
@@ -1420,6 +1668,7 @@ def handle(args: argparse.Namespace) -> int:
         if args.command == "get" and destination is None:
             destination = "."
         direction, alias, remote_path, local_path = resolve_transfer(source, destination)
+        args.alias = alias
         runner = services.files
         if direction == "download":
             result = runner.download_tree(
@@ -1429,7 +1678,7 @@ def handle(args: argparse.Namespace) -> int:
             result = runner.upload_tree(
                 alias, local_path, remote_path, timeout=args.timeout, stream=not args.json
             )
-        emit(result, as_json=args.json)
+        emit_result(args, result)
         return 0
     if args.command in {"cp", "get", "put"}:
         source, destination = args.source, args.destination
@@ -1442,6 +1691,7 @@ def handle(args: argparse.Namespace) -> int:
         elif args.command == "put" and parse_remote_ref(destination)[0] is None:
             raise ValidationError("put expects ALIAS:REMOTE as its destination")
         direction, alias, remote_path, local_path = resolve_transfer(source, destination)
+        args.alias = alias
         runner = services.files
         if direction == "download":
             target = validate_local_destination(
@@ -1457,7 +1707,7 @@ def handle(args: argparse.Namespace) -> int:
             result = runner.upload(
                 alias, source_file, remote_path, timeout=args.timeout, stream=not args.json
             )
-        emit(result, as_json=args.json)
+        emit_result(args, result)
         return 0
     if args.command == "mount":
         if args.list:
@@ -1530,15 +1780,20 @@ def handle(args: argparse.Namespace) -> int:
             emit_tunnel_line(message, result, as_json=args.json)
             return 0
         if args.tunnel_command == "close":
-            result = tunnels.close_tunnel(database, args.tunnel)
-            if result.get("already_stopped"):
+            result = tunnels.close_tunnel(database, args.tunnel, preview=args.preview)
+            if args.preview:
+                scope = f"{result.get('server')}:{result.get('name')} · {result.get('forward')}"
+                effect = (f"would interrupt this forward (pid {result['pid']})" if result.get("running")
+                          else "already stopped")
+                message = f"{scope} · {effect}. Saved profile retained. No changes made."
+            elif result.get("already_stopped"):
                 message = f"{result.get('name')} was not running"
             else:
                 message = f"closed {tunnel_label(result)} (pid {result.get('pid')})"
             emit_tunnel_line(message, result, as_json=args.json)
             return 0
         if args.tunnel_command == "status":
-            emit(tunnels.summarize(database, server_identifier=args.server), as_json=args.json)
+            emit_result(args, tunnels.summarize(database, server_identifier=args.server))
             return 0
         if args.tunnel_command == "remove":
             profile = database.get_tunnel(args.tunnel)
@@ -1824,7 +2079,10 @@ def handle(args: argparse.Namespace) -> int:
             result = session_log.record(database, args.alias, log_path=target, timeout=args.timeout)
             print(f"session recorded to {result['path']} (exit {result['exit_code']})", file=sys.stderr)
             return int(result["exit_code"])
-        return services.connections.connect(args.alias, timeout=args.timeout)
+        code = services.connections.connect(args.alias, timeout=args.timeout)
+        if code == 255:
+            print("SSH exited with 255. Use 'hoploom env list' to choose another host.", file=sys.stderr)
+        return code
     if args.command == "exec":
         if args.reuse > 0 and os.name == "nt":
             print(
@@ -1845,7 +2103,9 @@ def handle(args: argparse.Namespace) -> int:
             capture=args.json,
         )
         if args.json:
-            emit(result, as_json=True)
+            emit_result(args, result if args.task_action else {**result, **services.hosts.recovery(result)})
+        elif result["returncode"] == 255:
+            print("Check the command outcome before choosing another host with 'hoploom env list'.", file=sys.stderr)
         return int(result["returncode"])
     if args.command == "config" and args.config_command == "render":
         path = services.render_config()
@@ -2057,11 +2317,20 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "hoploom") -> int:
         remote_command = raw_argv[separator + 1 :]
         raw_argv = raw_argv[:separator]
     args = parser.parse_args(raw_argv)
+    if getattr(args, "task_action", None):
+        args.json = True
     if args.command == "exec":
         args.remote_command = remote_command
     try:
         return handle(args)
-    except (ValidationError, VaultError, DatabaseError, SSHConfigError, SSHError, OperationError, PluginError, ValueError) as exc:
+    except (ValidationError, VaultError, DatabaseError, SSHConfigError, SSHError, OperationError, PluginError,
+            ValueError, OSError, KeyboardInterrupt) as exc:
+        if getattr(args, "task_action", None):
+            code = "canceled" if isinstance(exc, KeyboardInterrupt) else task_results.exception_code(exc)
+            emit({"ok": False, "task": task_results.task(args.task_action, _task_targets(args), code=code)}, as_json=True)
+            return 130 if isinstance(exc, KeyboardInterrupt) else 2
+        if isinstance(exc, (KeyboardInterrupt, OSError)):
+            raise
         as_json = bool(getattr(args, "json", False))
         if as_json:
             payload: dict[str, Any] = {"ok": False, "error": exc.__class__.__name__, "message": str(exc)}

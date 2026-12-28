@@ -3,7 +3,7 @@ import {host} from '../test-fixtures';
 import {hostRows, indexHosts} from './hostInventory';
 
 it('indexes blocked routes and privacy-aware text without changing inventory order', () => {
-  const values = [host({id: 'child', alias: 'child', proxy_jumps: ['jump'], hostname: 'hidden.invalid', tags: ['prod']}), host({id: 'jump', alias: 'jump', last_test_status: 'failed'})];
+  const values = [host({id: 'child', alias: 'child', proxy_jumps: ['jump'], hostname: 'hidden.invalid', tags: ['prod']}), host({id: 'jump', alias: 'jump', availability: 'failed', last_test_at: new Date().toISOString(), last_test_status: 'failed'})];
   const inventory = indexHosts(values, false);
   expect(inventory.blocked.get('child')).toBe('jump');
   expect(inventory.text.get('child')).toBe('child prod');

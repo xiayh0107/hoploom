@@ -4,10 +4,39 @@ from __future__ import annotations
 import ipaddress
 import re
 import unicodedata
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from .validation import ValidationError
+
+
+CHECK_FRESHNESS = timedelta(minutes=5)
+UNREACHABLE_ERRORS = {"timeout", "dns-failed", "network-unreachable", "connection-refused"}
+
+
+def availability(host: dict[str, Any], *, now: datetime | None = None) -> dict[str, Any]:
+    """A heartbeat is a successful SSH observation, independent of the latest attempt."""
+    evidence = {"last_heartbeat_at": host.get("last_success_at")}
+    checked = host.get("last_test_at")
+    if not checked:
+        return {**evidence, "availability": "unknown", "status_expires_at": None}
+    now = now or datetime.now(timezone.utc)
+    try:
+        observed = datetime.fromisoformat(checked.replace("Z", "+00:00"))
+        expires = observed + CHECK_FRESHNESS
+        fresh = observed <= now < expires
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        return {**evidence, "availability": "unknown", "status_expires_at": None}
+    if not fresh:
+        state = "stale"
+    elif host.get("last_test_status") == "ok":
+        state = "online"
+    elif host.get("last_test_status") == "failed":
+        # Authentication and host-key failures do not establish an outage.
+        state = "unreachable" if host.get("last_test_error_code") in UNREACHABLE_ERRORS else "failed"
+    else:
+        state = "unknown"
+    return {**evidence, "availability": state, "status_expires_at": expires.isoformat()}
 
 
 OS_LOGOS = frozenset({"debian", "ubuntu", "rocky", "alpine", "rhel", "fedora", "arch", "macos", "freebsd", "windows", "unknown"})

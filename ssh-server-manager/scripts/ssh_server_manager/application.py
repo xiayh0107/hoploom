@@ -22,6 +22,8 @@ from .db import ConflictError, Database, DatabaseError, NotFoundError
 from .credential_lock import credential_lock
 from .credential_keys import read_snapshot, load_snapshot
 from .importer import apply_import, preview_import
+from .host_metadata import availability
+from .heartbeat import HeartbeatService
 from .paths import managed_ssh_config_path
 from .plugin_service import PluginService
 from .remote_files import validate_web_file_path
@@ -60,6 +62,10 @@ def _interrupts_deferred() -> Iterator[None]:
         signal.signal(signal.SIGINT, previous if previous is not None else signal.default_int_handler)
 
 
+class EnvironmentNotSelected(NotFoundError):
+    error_code = "environment-not-selected"
+
+
 class HostService:
     def __init__(
         self,
@@ -91,9 +97,12 @@ class HostService:
 
     @staticmethod
     def _select(identifier: str, inventory: dict[str, dict[str, Any]]) -> dict[str, Any]:
-        host = next((item for item in inventory.values()
-                     if item["id"] == identifier or item["alias"].casefold() == identifier.casefold()), None)
-        if host is None:
+        by_alias = inventory.get(identifier.casefold())
+        by_id = next((item for item in inventory.values() if item["id"] == identifier), None)
+        if by_alias and by_id and by_alias["id"] != by_id["id"]:
+            raise ConflictError("Host ID matches another host's alias. Choose an unambiguous host.")
+        host = by_id or by_alias
+        if not host:
             raise NotFoundError(f"server not found: {identifier}")
         return host
 
@@ -106,9 +115,60 @@ class HostService:
     def _decorate(host: dict[str, Any], inventory: dict[str, dict[str, Any]], counts: Counter) -> dict[str, Any]:
         return {
             **host,
+            **availability(host),
             "proxy_jump_details": [_route_hop(alias, inventory) for alias in host["proxy_jumps"]],
             "jump_for_count": counts[host["alias"].casefold()],
         }
+
+    @staticmethod
+    def environment(host: dict[str, Any]) -> dict[str, Any]:
+        return {
+            **{field: host[field] for field in (
+                "id", "alias", "is_default", "last_test_at", "last_test_error_code",
+            )},
+            **availability(host),
+        }
+
+    def select_target(
+        self, identifier: str | None, *, session: str | None = None,
+        expected_id: str | None = None, actor: str = "cli",
+    ) -> dict[str, Any] | None:
+        host = self.database.set_execution_target(identifier, session=session, expected_id=expected_id)
+        audit.record("environment_selection", actor=actor, alias=host["alias"] if host else None,
+                     scope="session" if session else "default", cleared=host is None)
+        return self.environment(host) if host else None
+
+    def current_target(self, session: str | None = None) -> dict[str, Any]:
+        host = self.database.execution_target(session)
+        if not host:
+            scope = "session" if session is not None else "default"
+            raise EnvironmentNotSelected(f"No {scope} host selected. Choose a host from 'hoploom env list'.")
+        return self.environment(host)
+
+    def environments(self, session: str | None = None) -> list[dict[str, Any]]:
+        selected = self.database.execution_target(session) if session is not None else None
+        rows = [self.environment(host) for host in self.database.list_servers()]
+        for row in rows:
+            row["is_selected"] = (row["is_default"] if session is None
+                                  else selected is not None and selected["id"] == row["id"])
+        return rows
+
+    def recovery(self, result: dict[str, Any]) -> dict[str, Any]:
+        """Suggest other hosts only for failed checks or possible SSH failures."""
+        if result.get("ok") or result.get("error_code") == "ssh-not-found":
+            return {}
+        if "returncode" in result and result["returncode"] != 255:
+            return {}
+        failed = result["alias"].casefold()
+        candidates = [self.environment(host) for host in self.database.list_servers()
+                      if host["alias"].casefold() != failed]
+        candidates.sort(key=lambda host: (host["availability"] != "online", not host["is_default"]))
+        return {"recovery": {
+            "action": "choose_host" if candidates else "check_connection",
+            "automatic_retry": False,
+            "verify_outcome": "returncode" in result,
+            "candidates": candidates[:5],
+        }}
 
     def route(self, identifier: str) -> dict[str, Any]:
         """Resolve configured hops from local metadata without testing a host."""
@@ -176,9 +236,19 @@ class HostService:
         self.render()
         return self.get(result["id"])
 
-    def delete(self, identifier: str) -> dict[str, Any]:
+    def delete(self, identifier: str, *, actor: str = "cli") -> dict[str, Any]:
+        from . import tunnels
+
         result = self.get(identifier)
-        self.database.delete_server(identifier)
+        # Never stop forwards on a known, blocked deletion. The DB repeats
+        # the dependency check inside its transaction in case the graph changed.
+        if result["jump_for_count"]:
+            dependents = [host["alias"] for host in self.database.list_servers()
+                          if result["alias"].casefold() in {hop.casefold() for hop in host["proxy_jumps"]}]
+            raise ConflictError(f"server is used as ProxyJump by: {', '.join(dependents)}")
+        tunnels.close_for_server(self.database, result["id"], actor=actor)
+        self.database.delete_server(result["id"])
+        audit.record("environment_remove", actor=actor, alias=result["alias"])
         self.render()
         return result
 
@@ -399,10 +469,13 @@ class AuditService:
         alias: str | None = None,
         events: list[str] | None = None,
         since: str | None = None,
+        result: str | None = None,
     ) -> dict[str, Any]:
         from . import audit
 
-        found = audit.read_events(limit=limit, alias=alias, events=events, since=since)
+        found = audit.read_events(limit=limit, alias=alias, events=events, since=since, result=result)
+        for entry in found:
+            entry["outcome"] = audit.outcome(entry)
         return {
             "ok": True,
             "path": str(audit.audit_path()),
@@ -736,6 +809,11 @@ class ImportService:
 
 
 class ApplicationServices:
+    @property
+    def heartbeat_autostart(self):
+        from .heartbeat_autostart import HeartbeatAutostart
+        return HeartbeatAutostart(self.heartbeat)
+
     def __init__(
         self,
         database: Database,
@@ -772,6 +850,7 @@ class ApplicationServices:
         self.render_config = lambda: (config_renderer or render_config)(database)
         self.plugins = PluginService(database, self.runner)
         self.hosts = HostService(database, self.render_config, plugins=self.plugins)
+        self.heartbeat = HeartbeatService(database)
         self.tunnels = TunnelService(database)
         self.audit = AuditService(database)
         self.files = FileService(database, self.runner, self.operations)
