@@ -2,11 +2,27 @@
 
 ## Unreleased
 
-- SSH checks show a short explanation and next steps. Expand **View diagnostic
-  log** for the redacted output with duplicate warning lines removed.
-- **Hosts** marks compute nodes that require an active Slurm job separately.
-  A `slurm-job-required` response clears the network failure count and any
-  open outage without reporting a successful login or sending a recovery alert.
+## 0.13.2 — 2026-12-28
+
+### SSH diagnostics and Slurm access
+
+- Failed SSH checks now show a short explanation and a suggested next step.
+  Expand **View diagnostic log** to see redacted details with line breaks
+  preserved and duplicate warnings removed. **Hide details** also hides the log.
+- **Hosts** counts compute nodes that require an active Slurm job separately.
+  Use the **Slurm job required** filter to find them. **Credentials** also
+  distinguishes this restriction from a rejected password or key.
+- A clear Slurm denial takes precedence over a later jump host disconnect
+  or timeout. CLI and MCP task results return `slurm-job-required` and
+  suggest `check-slurm-allocation`.
+
+### Heartbeat alerts
+
+- A Slurm denial clears the network failure count, any open outage and
+  pending offline notification for that host. Monitoring stays on schedule
+  and the last successful heartbeat stays unchanged. No recovery alert is sent.
+- A successful heartbeat dismisses an outdated access warning. Network
+  failures still trigger offline alerts at the configured threshold.
 
 ## 0.13.1 — 2026-12-28
 
