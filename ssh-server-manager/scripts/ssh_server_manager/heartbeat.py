@@ -51,14 +51,15 @@ def heartbeat_directory(database: Path) -> Path:
     return database.parent / ("." + database.name + ".heartbeat")
 
 
-def _retry_windows_sharing(action: Callable[[], _T]) -> _T:
+def _retry_windows_sharing(action: Callable[[], _T], *, retry_missing: bool = False) -> _T:
     # A reader may briefly hold status.json without delete sharing. Keep
     # replacement atomic and let persistent permissions errors propagate.
+    transient = (2, 5, 32, 33) if retry_missing else (5, 32, 33)
     for delay in (0.005, 0.01, 0.02, 0.04, 0.08, 0.16):
         try:
             return action()
         except OSError as exc:
-            if getattr(exc, "winerror", None) not in (5, 32, 33):
+            if getattr(exc, "winerror", None) not in transient:
                 raise
             time.sleep(delay)
     return action()
@@ -123,6 +124,15 @@ class HeartbeatService:
         self.state_path = self.directory / "status.json"
 
     def _state(self) -> dict[str, Any] | None:
+        # The status path can briefly be missing during a Windows replacement.
+        # On every retry check that a worker still owns the lock. A record
+        # left behind by a worker that exited during the wait is stale.
+        try:
+            return _retry_windows_sharing(self._read_locked_state, retry_missing=True)
+        except (OSError, ValueError):
+            return None
+
+    def _read_locked_state(self) -> dict[str, Any] | None:
         # Unlike status.json the lock file is never replaced while running.
         if not self.lock.path.is_file():
             return None
@@ -131,13 +141,10 @@ class HeartbeatService:
         if lock.acquire():
             lock.release()
             return None
-        try:
-            state = json.loads(_retry_windows_sharing(lambda: self.state_path.read_text(encoding="utf-8")))
-            if not isinstance(state, dict) or uuid.UUID(str(state.get("run_id"))).hex != state["run_id"]:
-                return None
-            return state
-        except (OSError, ValueError):
+        state = json.loads(self.state_path.read_text(encoding="utf-8"))
+        if not isinstance(state, dict) or uuid.UUID(str(state.get("run_id"))).hex != state["run_id"]:
             return None
+        return state
 
     def _publish(self, state: dict[str, Any]) -> None:
         write_private_json(self.state_path, state)

@@ -134,7 +134,13 @@ def test_resident_heartbeat_alerts_when_loopback_disappears_and_returns(monkeypa
             while time.monotonic() < deadline:
                 snapshot = monitor.snapshot()
                 service = snapshot["service"]
-                assert service["running"] and service["error_code"] is None
+                if not service["running"]:
+                    # Distinguish a lost worker from a transient read without
+                    # reporting its PID, path or configuration.
+                    pytest.fail(f"Heartbeat stopped before alert {count}, "
+                                f"state_exists={monitor.state_path.is_file()}, "
+                                f"running_on_reread={monitor.status()['running']}", pytrace=False)
+                assert service["error_code"] is None
                 if len(snapshot["alerts"]["recent"]) == count:
                     return snapshot["alerts"]
                 time.sleep(.1)

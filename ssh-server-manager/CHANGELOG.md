@@ -2,11 +2,14 @@
 
 ## Unreleased
 
-## 0.13.0 — 2026-12-28
+## 0.13.1 — 2026-12-28
 
 **Upgrade all clients sharing an inventory together.** Opening the
-database with 0.13.0 migrates it to SQLite schema 10
+database with 0.13.1 migrates it to SQLite schema 10
 for plugin bindings and heartbeat history. Older clients cannot open it.
+
+This release includes the changes tagged in 0.13.0 and a Windows status
+polling fix. Version 0.13.0 was not published to package registries.
 
 ### Execution environments and monitoring
 
@@ -80,7 +83,9 @@ for plugin bindings and heartbeat history. Older clients cannot open it.
 - On Windows, distinguish failed SSH address attempts from subsequent
   successful connections. Preserve config paths through ProxyJump in both
   system OpenSSH and Git SSH. Retry brief file-sharing conflicts during
-  heartbeat status updates and shutdown.
+  heartbeat status updates and shutdown. Recheck worker ownership when
+  retrying a status read so a brief gap in file visibility does not signal
+  a shutdown or leave a stopped service looking active.
 - Test first connections, installer links, pipx removal and large inventories
   across platforms. Windows checks exercise both SSH clients against pinned
   loopback hosts, including offline alerts, recovery, jumps and file transfers.

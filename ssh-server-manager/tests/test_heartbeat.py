@@ -94,7 +94,8 @@ def test_status_publication_survives_a_concurrent_windows_reader(db, monkeypatch
     assert not service.status()["running"]
 
 
-def test_transient_windows_read_conflict_does_not_report_a_stopped_service(db, monkeypatch):
+@pytest.mark.parametrize("code", [2, 5, 32, 33])
+def test_transient_windows_read_conflict_does_not_report_a_stopped_service(db, monkeypatch, code):
     service = HeartbeatService(db)
     service.directory.mkdir(mode=0o700)
     assert service.lock.acquire()
@@ -107,8 +108,8 @@ def test_transient_windows_read_conflict_does_not_report_a_stopped_service(db, m
             if path == service.state_path:
                 attempts.append(path)
                 if len(attempts) == 1:
-                    error = PermissionError()
-                    error.winerror = 32
+                    error = FileNotFoundError() if code == 2 else PermissionError()
+                    error.winerror = code
                     raise error
             return read(path, **kwargs)
 
@@ -119,7 +120,66 @@ def test_transient_windows_read_conflict_does_not_report_a_stopped_service(db, m
         service.lock.release()
 
 
-@pytest.mark.parametrize("code", [32, 33, 112])
+def test_status_retry_rechecks_the_worker_lock_before_trusting_a_stale_record(db, monkeypatch):
+    service = HeartbeatService(db)
+    service.directory.mkdir(mode=0o700)
+    assert service.lock.acquire()
+    try:
+        service._publish({"running": True, "run_id": uuid.uuid4().hex})
+        read = Path.read_text
+
+        def read_status(path, **kwargs):
+            if path == service.state_path:
+                monkeypatch.setattr(Path, "read_text", read)
+                service.lock.release()
+                error = PermissionError()
+                error.winerror = 32
+                raise error
+            return read(path, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", read_status)
+        assert not service.status()["running"]
+    finally:
+        service.lock.release()
+
+
+def test_pollers_observe_complete_updates_until_the_worker_exits(db):
+    service = HeartbeatService(db)
+    service.directory.mkdir(mode=0o700)
+    state = {"running": True, "run_id": uuid.uuid4().hex, "checked": 0}
+    assert service.lock.acquire()
+    start = threading.Barrier(3, timeout=5)
+    done = threading.Event()
+
+    def poll():
+        reader = HeartbeatService(db)
+        last = 0
+        start.wait()
+        while not done.is_set():
+            current = reader.status()
+            assert current["running"] and current["checked"] >= last
+            last = current["checked"]
+            done.wait(0.001)
+        assert reader.status()["checked"] == 50
+
+    try:
+        service._publish(state)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            readers = [pool.submit(poll) for _ in range(2)]
+            try:
+                start.wait()
+                for n in range(1, 51):
+                    service._publish({**state, "checked": n})
+            finally:
+                done.set()
+            for reader in readers:
+                reader.result()
+    finally:
+        service.lock.release()
+    assert not service.status()["running"]
+
+
+@pytest.mark.parametrize("code", [2, 32, 33, 112])
 def test_status_publication_bounds_retries_and_preserves_previous_record(db, monkeypatch, code):
     service = HeartbeatService(db)
     service.directory.mkdir(mode=0o700)
@@ -135,7 +195,7 @@ def test_status_publication_bounds_retries_and_preserves_previous_record(db, mon
     monkeypatch.setattr(os, "replace", fail)
     with pytest.raises(OSError):
         service._publish({"checked": 2})
-    if code == 112:
+    if code in (2, 112):
         assert not delays
     else:
         assert 0 < sum(delays) < 0.5
