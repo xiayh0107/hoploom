@@ -140,6 +140,17 @@ def classify_error(stderr: str, returncode: int) -> str:
         return "dns-failed"
     if "no route to host" in lowered or "network is unreachable" in lowered:
         return "network-unreachable"
+    # Win32 OpenSSH can emit a Winsock message instead of the POSIX
+    # strerror text. Only match a failed TCP connect, not a generic SSH
+    # error or a remote program that happens to print a socket error.
+    if returncode == 255:
+        for line in lowered.splitlines():
+            failure = re.fullmatch(r"ssh(?:\.exe)?: connect to host \S+ port \d+: (.+)", line.strip())
+            if failure:
+                reason = failure[1]
+                if "actively refused" in reason or re.search(r"\b10061\b", reason):
+                    return "connection-refused"
+                return "network-unreachable"
     if returncode == 127:
         return "ssh-not-found"
     return "ssh-failed"

@@ -1,5 +1,6 @@
 """The monitoring service is opt-in, bounded, and owns only its own work."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 import json
 import os
 from pathlib import Path
@@ -76,9 +77,11 @@ def test_stop_cancels_real_blocked_check_and_restart_has_a_new_identity(db, cli)
                 assert not cli("stop")["running"]
                 assert time.monotonic() - start < 8
                 connection.settimeout(3)
-                # Only the SSH greeting may have arrived before cancellation.
-                while connection.recv(4096):
-                    pass
+                # A terminated Windows client can reset the socket instead of
+                # sending FIN. Drain any greeting and still fail on a timeout.
+                with suppress(ConnectionResetError):
+                    while connection.recv(4096):
+                        pass
             assert db.get_server("pending")["last_test_at"] is None
             db.delete_server("pending")
             second = cli("start")

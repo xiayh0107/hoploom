@@ -82,8 +82,14 @@ def test_resident_heartbeat_rechecks_only_selected_hosts_and_pauses_rejected_log
         assert not monitor.status()["running"]
 
 
-def test_resident_heartbeat_alerts_when_loopback_disappears_and_returns():
+def test_resident_heartbeat_alerts_when_loopback_disappears_and_returns(monkeypatch):
     from ssh_server_manager.heartbeat import HeartbeatService
+
+    # The detached worker deliberately removes SSM_* variables. Select the
+    # requested OpenSSH client for this test and its worker via the test PATH.
+    if os.environ.get("SSM_TEST_SSH_CLIENT"):
+        monkeypatch.setenv("PATH", str(Path(_selected_ssh).parent), prepend=os.pathsep)
+        assert Path(shutil.which("ssh")).samefile(_selected_ssh)
 
     with modern_fixture.fixture_environment() as fixture, socket.socket() as gate:
         database, server = fixture["database"], fixture["servers"][0]
@@ -101,10 +107,14 @@ def test_resident_heartbeat_alerts_when_loopback_disappears_and_returns():
             deadline = time.monotonic() + 20
             while time.monotonic() < deadline:
                 snapshot = monitor.snapshot()
+                service = snapshot["service"]
+                assert service["running"] and service["error_code"] is None
                 if len(snapshot["alerts"]["recent"]) == count:
                     return snapshot["alerts"]
                 time.sleep(.1)
-            pytest.fail("Missing heartbeat alert on the isolated SSH listener")
+            code = database.get_server("direct")["last_test_error_code"]
+            pytest.fail(f"Expected {count} heartbeat alerts. Last check code={code}, "
+                        f"checked={service['checked']}, failed={service['failed']}")
 
         try:
             monitor.start(identifiers=["direct"], interval=5, timeout=4)

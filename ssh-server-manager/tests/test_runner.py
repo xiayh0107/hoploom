@@ -13,7 +13,7 @@ from ssh_server_manager.cli import build_parser, normalize_remote_command
 from ssh_server_manager.askpass import HOST_KEY_CONFIRM_ENV
 from ssh_server_manager.ssh_config import quote_value
 from ssh_server_manager.validation import ValidationError
-from ssh_server_manager.ssh_runner import SSHError, SSHRunner
+from ssh_server_manager.ssh_runner import SSHError, SSHRunner, classify_error
 
 
 @pytest.fixture(autouse=True)
@@ -89,6 +89,20 @@ def test_background_checks_commands_and_sftp_clear_inherited_host_confirmation(
     else:
         assert runner.list_directory(server["id"], "~", enrich=False)["path"] == "/home/alice"
     assert calls
+
+
+@pytest.mark.parametrize(("diagnostic", "status", "expected"), [
+    ("ssh: connect to host 127.0.0.1 port 2222: Connection refused", 255, "connection-refused"),
+    ("ssh.exe: connect to host ::1 port 2222: Unknown error 10061", 255, "connection-refused"),
+    ("ssh: connect to host box port 22: The target machine actively refused it.", 255, "connection-refused"),
+    ("ssh: connect to host box port 22: Unknown error\r\n", 255, "network-unreachable"),
+    ("ssh: connect to host box port 22: Permission denied", 255, "authentication-failed"),
+    ("Host key verification failed.\nssh: connect to host box port 22: Unknown error", 255, "host-key-untrusted"),
+    ("ssh: connect to host box port 22: Unknown error", 1, "ssh-failed"),
+    ("Unknown error 10061", 255, "ssh-failed"),
+])
+def test_connect_failure_classification_preserves_auth_and_local_errors(diagnostic, status, expected):
+    assert classify_error(diagnostic, status) == expected
 
 
 def test_test_classifies_auth_failure(tmp_path, monkeypatch):
