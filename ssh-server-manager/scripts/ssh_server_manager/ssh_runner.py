@@ -479,7 +479,9 @@ class SSHRunner:
         command = [
             self.ssh_binary,
             "-F",
-            str(config),
+            # ProxyJump passes -F through a second shell on Git/MSYS.
+            # Use separators that survive that hop on both Windows clients.
+            config.as_posix(),
             "-o",
             f"ConnectTimeout={timeout}",
             "-o",
@@ -515,7 +517,7 @@ class SSHRunner:
             # listing parser assumes stdout carries nothing but sftp output.
             *(["-q"] if quiet else []),
             "-F",
-            str(config),
+            config.as_posix(),
             "-o",
             f"ConnectTimeout={timeout}",
             "-o",
@@ -1757,7 +1759,7 @@ class SSHRunner:
         if not environment.get("SSM_ASKPASS_MAP"):
             environment["SSH_ASKPASS_REQUIRE"] = "never"
         command = [
-            self.ssh_binary, "-F", str(config), "-n", "-T",
+            self.ssh_binary, "-F", config.as_posix(), "-n", "-T",
             "-o", "StrictHostKeyChecking=yes", "-o", "NumberOfPasswordPrompts=1",
             "-o", f"ConnectTimeout={timeout}", "-o", "ConnectionAttempts=1",
             "-o", "GSSAPIAuthentication=no", "-o", "LogLevel=DEBUG1", server["alias"], "true",

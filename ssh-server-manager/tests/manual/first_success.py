@@ -13,6 +13,7 @@ import logging
 import os
 from pathlib import Path
 import platform
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -78,6 +79,14 @@ class Run:
         self.started = time.perf_counter()
         result = subprocess.run([*self.command, *args, "--json"], cwd=self.root, env=self.env,
                                 stdin=subprocess.DEVNULL, capture_output=True, timeout=35)
+        if result.returncode != code:
+            # Report only fixed diagnostic categories. Output may contain paths,
+            # host identifiers or client diagnostics and must stay private.
+            output = (result.stdout + result.stderr).lower()
+            markers = ("ssh-failed", "authentication-failed", "host-key-untrusted", "timeout",
+                       "open user config", "configuration file", "connection closed", "resolve hostname",
+                       "not found", "no such file", "permission denied", "invalid", "not recognized")
+            self.report.update(exit_code=result.returncode, markers=[m for m in markers if m.encode() in output])
         self.require(result.returncode == code)
         data = json.loads(result.stdout)
         if error:
@@ -86,6 +95,11 @@ class Run:
         return data
 
     def exercise(self):
+        selected = os.environ.get("SSM_TEST_SSH_CLIENT")
+        if selected:
+            self.stage = "select_client"
+            self.env["PATH"] = str(Path(selected).parent) + os.pathsep + self.env["PATH"]
+            self.require(Path(shutil.which("ssh", path=self.env["PATH"])).samefile(selected))
         self.install()
         doctor = self.cli("doctor", "doctor")
         self.require(doctor["ok"])
@@ -135,7 +149,14 @@ class Run:
                     self.require(host["credential_id"] == credential["id"])
                     if alias == "home":
                         self.require(all(not item.auth_attempts for item in servers.values()))
-                    result = self.cli("check_" + alias, "server", "test", alias)
+                    if alias == "prod-db":
+                        self.require(host["proxy_jumps"] == ["bastion"])
+                    try:
+                        result = self.cli("check_" + alias, "server", "test", alias)
+                    finally:
+                        if alias == "prod-db":
+                            self.report.update(jump_forwards=servers["bastion"].forward_attempts,
+                                               target_auth=servers[alias].auth_attempts)
                     self.require(result["ok"] and servers[alias].auth_attempts > 0)
                     if alias == "home":
                         self.report["first_success_ms"] = round(sum(row["ms"] for row in self.report["stages"]), 1)

@@ -4,7 +4,7 @@ import json
 import os
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from ssh_server_manager.db import Database
 import pytest
@@ -125,6 +125,25 @@ def test_heartbeat_uses_only_final_tcp_failure_without_leaking_debug_lines(passw
 
     monkeypatch.setattr("ssh_server_manager.execution.capture_command", capture)
     assert runner.heartbeat(host, config, timeout=4, cancel=Event()) == expected
+
+
+def test_proxyjump_config_separators_survive_the_second_shell(password_runner, monkeypatch):
+    from threading import Event
+
+    runner, host, _ = password_runner
+    config = PureWindowsPath(r"C:\Users\fixture\managed.conf")
+    monkeypatch.setattr("ssh_server_manager.ssh_runner.render_config", lambda *args, **kwargs: config)
+    commands = [runner._base_command(host, timeout=4), runner._sftp_command(host, timeout=4, reuse=0)]
+
+    def capture(command, **kwargs):
+        commands.append(command)
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr("ssh_server_manager.execution.capture_command", capture)
+    assert runner.heartbeat(host, config, timeout=4, cancel=Event()) is None
+    assert len(commands) == 3
+    for command in commands:
+        assert command[command.index("-F") + 1] == "C:/Users/fixture/managed.conf"
 
 
 def test_test_classifies_auth_failure(tmp_path, monkeypatch):

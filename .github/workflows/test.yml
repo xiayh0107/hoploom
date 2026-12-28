@@ -38,13 +38,12 @@ jobs:
           cache: npm
           cache-dependency-path: ssh-server-manager/frontend/package-lock.json
       - run: python -m pip install -e "./ssh-server-manager[test]" -c ssh-server-manager/contracts/constraints.txt
-      - name: Verify Include inheritance and heartbeat recovery with both Windows SSH clients
+      - name: Verify config, heartbeat recovery and jump connections with both Windows SSH clients
         if: matrix.os == 'windows-latest'
         shell: pwsh
         run: |
-          # ssh -G reads temporary configs. Only the heartbeat test contacts
-          # a disposable loopback listener with a pinned fixture identity.
-          # Git/MSYS and native OpenSSH interpret Windows Include paths differently.
+          # Git/MSYS and native OpenSSH handle Include and ProxyJump paths
+          # differently. Live checks use only pinned loopback fixtures.
           $ssmSshClients = @(
             "$env:WINDIR\System32\OpenSSH\ssh.exe",
             "$env:ProgramFiles\Git\usr\bin\ssh.exe"
@@ -59,6 +58,8 @@ jobs:
             if (-not (Test-Path $ssmSshClient)) { throw "Missing SSH client: $ssmSshClient" }
             $env:SSM_TEST_SSH_CLIENT = $ssmSshClient
             python -m pytest -q --tb=short @ssmChecks
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            python ssh-server-manager/tests/manual/first_success.py
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           Remove-Item Env:SSM_TEST_SSH_CLIENT
