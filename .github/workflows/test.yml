@@ -52,6 +52,7 @@ jobs:
             "ssh-server-manager/tests/test_ssh_config.py",
             "ssh-server-manager/tests/test_importer.py",
             "ssh-server-manager/tests/test_process_args.py",
+            "ssh-server-manager/tests/test_heartbeat.py::test_pollers_observe_complete_updates_until_the_worker_exits",
             "ssh-server-manager/tests/test_modern_fixture.py::test_resident_heartbeat_alerts_when_loopback_disappears_and_returns"
           )
           foreach ($ssmSshClient in $ssmSshClients) {

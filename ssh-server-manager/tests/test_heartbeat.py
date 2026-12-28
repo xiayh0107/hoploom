@@ -82,7 +82,7 @@ def test_status_publication_survives_a_concurrent_windows_reader(db, monkeypatch
 
             def release(_delay):
                 if not reader.closed:
-                    assert json.load(reader)["checked"] == service.status()["checked"] == 1
+                    assert json.load(reader)["checked"] == json.loads(service.state_path.read_bytes())["checked"] == 1
                     reader.close()
 
             monkeypatch.setattr(time, "sleep", release)
@@ -143,7 +143,15 @@ def test_status_retry_rechecks_the_worker_lock_before_trusting_a_stale_record(db
         service.lock.release()
 
 
-def test_pollers_observe_complete_updates_until_the_worker_exits(db):
+def test_pollers_observe_complete_updates_until_the_worker_exits(db, monkeypatch):
+    # Run the Windows coordination path on POSIX too, with real OS file locks.
+    from unittest.mock import Mock
+    from ssh_server_manager import heartbeat
+
+    if os.name != "nt":
+        windows_os = Mock(wraps=os)
+        windows_os.name = "nt"
+        monkeypatch.setattr(heartbeat, "os", windows_os)
     service = HeartbeatService(db)
     service.directory.mkdir(mode=0o700)
     state = {"running": True, "run_id": uuid.uuid4().hex, "checked": 0}
@@ -177,6 +185,7 @@ def test_pollers_observe_complete_updates_until_the_worker_exits(db):
     finally:
         service.lock.release()
     assert not service.status()["running"]
+    assert (service.directory / "status.lock").exists()
 
 
 @pytest.mark.parametrize("code", [2, 32, 33, 112])
@@ -199,7 +208,9 @@ def test_status_publication_bounds_retries_and_preserves_previous_record(db, mon
         assert not delays
     else:
         assert 0 < sum(delays) < 0.5
-    assert list(service.directory.iterdir()) == [service.state_path]
+    assert {p.name for p in service.directory.iterdir()} == (
+        {"status.json", "status.lock"} if os.name == "nt" else {"status.json"}
+    )
     assert json.loads(service.state_path.read_text()) == {"checked": 1}
 
 

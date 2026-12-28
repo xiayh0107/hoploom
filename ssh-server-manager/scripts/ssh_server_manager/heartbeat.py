@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, contextmanager
 import json
 import os
 from pathlib import Path
@@ -13,7 +13,7 @@ import sys
 import tempfile
 import threading
 import time
-from typing import Any, Callable, TypeVar
+from typing import Any, Callable, Iterator, TypeVar
 import uuid
 
 from . import audit, heartbeat_alerts, heartbeat_policies
@@ -59,7 +59,12 @@ def _retry_windows_sharing(action: Callable[[], _T], *, retry_missing: bool = Fa
         try:
             return action()
         except OSError as exc:
-            if getattr(exc, "winerror", None) not in transient:
+            # CRT file opens can report only errno, without a Win32 code.
+            code = getattr(exc, "winerror", None)
+            crt_conflict = os.name == "nt" and code is None and (
+                isinstance(exc, PermissionError) or (retry_missing and isinstance(exc, FileNotFoundError))
+            )
+            if code not in transient and not crt_conflict:
                 raise
             time.sleep(delay)
     return action()
@@ -123,6 +128,25 @@ class HeartbeatService:
         self.lock = RuntimeLock(self.directory / "service.lock")
         self.state_path = self.directory / "status.json"
 
+    @contextmanager
+    def _status_access(self) -> Iterator[None]:
+        # Windows readers can deny replacement while a file is open. Keep
+        # this short I/O lock separate from the worker's lifetime lock so
+        # CLI and Web readers never race publication or shutdown.
+        if os.name != "nt":
+            yield
+            return
+        guard = RuntimeLock(self.directory / "status.lock")
+        deadline = time.monotonic() + 1
+        while not guard.acquire():
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Heartbeat status file is busy.")
+            time.sleep(0.002)
+        try:
+            yield
+        finally:
+            guard.release()
+
     def _state(self) -> dict[str, Any] | None:
         # The status path can briefly be missing during a Windows replacement.
         # On every retry check that a worker still owns the lock. A record
@@ -137,17 +161,19 @@ class HeartbeatService:
         if not self.lock.path.is_file():
             return None
         # A dead worker can leave a record but cannot retain the kernel lock.
-        lock = RuntimeLock(self.lock.path)
-        if lock.acquire():
-            lock.release()
-            return None
-        state = json.loads(self.state_path.read_text(encoding="utf-8"))
+        with self._status_access():
+            lock = RuntimeLock(self.lock.path)
+            if lock.acquire():
+                lock.release()
+                return None
+            state = json.loads(self.state_path.read_text(encoding="utf-8"))
         if not isinstance(state, dict) or uuid.UUID(str(state.get("run_id"))).hex != state["run_id"]:
             return None
         return state
 
     def _publish(self, state: dict[str, Any]) -> None:
-        write_private_json(self.state_path, state)
+        with self._status_access():
+            write_private_json(self.state_path, state)
 
     def _stop_path(self, run_id: str) -> Path:
         return self.directory / ("stop-" + run_id)
@@ -361,7 +387,8 @@ class HeartbeatService:
             cancel.set()
             try:
                 runner.close()
-                _retry_windows_sharing(lambda: self.state_path.unlink(missing_ok=True))
+                with self._status_access():
+                    _retry_windows_sharing(lambda: self.state_path.unlink(missing_ok=True))
                 marker.unlink(missing_ok=True)
             finally:
                 self.lock.release()
