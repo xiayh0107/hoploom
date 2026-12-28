@@ -58,6 +58,91 @@ def test_local_status_conflicts_and_validation_never_start_connections(db, cli, 
     assert db.get_server("one")["last_test_at"] is None
 
 
+def test_status_publication_survives_a_concurrent_windows_reader(db, monkeypatch):
+    service = HeartbeatService(db)
+    service.directory.mkdir(mode=0o700)
+    assert service.lock.acquire()
+    state = {"running": True, "run_id": uuid.uuid4().hex, "checked": 1}
+    try:
+        service._publish(state)
+        with service.state_path.open("rb") as reader:
+            # Exercise the actual sharing conflict on Windows. Reproduce it
+            # on POSIX where renaming an open file is normally allowed.
+            if os.name != "nt":
+                replace = os.replace
+
+                def busy(source, target):
+                    if not reader.closed:
+                        error = PermissionError()
+                        error.winerror = 5
+                        raise error
+                    replace(source, target)
+
+                monkeypatch.setattr(os, "replace", busy)
+
+            def release(_delay):
+                if not reader.closed:
+                    assert json.load(reader)["checked"] == service.status()["checked"] == 1
+                    reader.close()
+
+            monkeypatch.setattr(time, "sleep", release)
+            service._publish({**state, "checked": 2})
+            assert reader.closed
+        assert service.status()["checked"] == 2
+    finally:
+        service.lock.release()
+    assert not service.status()["running"]
+
+
+def test_transient_windows_read_conflict_does_not_report_a_stopped_service(db, monkeypatch):
+    service = HeartbeatService(db)
+    service.directory.mkdir(mode=0o700)
+    assert service.lock.acquire()
+    try:
+        service._publish({"running": True, "run_id": uuid.uuid4().hex})
+        read = Path.read_text
+        attempts = []
+
+        def read_status(path, **kwargs):
+            if path == service.state_path:
+                attempts.append(path)
+                if len(attempts) == 1:
+                    error = PermissionError()
+                    error.winerror = 32
+                    raise error
+            return read(path, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", read_status)
+        assert service.status()["running"]
+        assert len(attempts) == 2
+    finally:
+        service.lock.release()
+
+
+@pytest.mark.parametrize("code", [32, 33, 112])
+def test_status_publication_bounds_retries_and_preserves_previous_record(db, monkeypatch, code):
+    service = HeartbeatService(db)
+    service.directory.mkdir(mode=0o700)
+    service._publish({"checked": 1})
+    delays = []
+
+    def fail(*args):
+        error = OSError()
+        error.winerror = code
+        raise error
+
+    monkeypatch.setattr(time, "sleep", delays.append)
+    monkeypatch.setattr(os, "replace", fail)
+    with pytest.raises(OSError):
+        service._publish({"checked": 2})
+    if code == 112:
+        assert not delays
+    else:
+        assert 0 < sum(delays) < 0.5
+    assert list(service.directory.iterdir()) == [service.state_path]
+    assert json.loads(service.state_path.read_text()) == {"checked": 1}
+
+
 def test_stop_cancels_real_blocked_check_and_restart_has_a_new_identity(db, cli):
     service = HeartbeatService(db)
     with socket.socket() as listener:

@@ -13,7 +13,7 @@ import sys
 import tempfile
 import threading
 import time
-from typing import Any
+from typing import Any, Callable, TypeVar
 import uuid
 
 from . import audit, heartbeat_alerts, heartbeat_policies
@@ -44,10 +44,24 @@ _POLICY = OWNED_PREFIX + b"""Host *
 """
 _PAUSE = {"authentication-failed", "host-key-untrusted"}
 _LOCAL_ERRORS = (OSError, sqlite3.Error, DatabaseError, SSHError, SSHConfigError, OperationError, ValidationError)
+_T = TypeVar("_T")
 
 
 def heartbeat_directory(database: Path) -> Path:
     return database.parent / ("." + database.name + ".heartbeat")
+
+
+def _retry_windows_sharing(action: Callable[[], _T]) -> _T:
+    # A reader may briefly hold status.json without delete sharing. Keep
+    # replacement atomic and let persistent permissions errors propagate.
+    for delay in (0.005, 0.01, 0.02, 0.04, 0.08, 0.16):
+        try:
+            return action()
+        except OSError as exc:
+            if getattr(exc, "winerror", None) not in (5, 32, 33):
+                raise
+            time.sleep(delay)
+    return action()
 
 
 def write_private_json(target: Path, value: dict[str, Any]) -> None:
@@ -55,7 +69,7 @@ def write_private_json(target: Path, value: dict[str, Any]) -> None:
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
             json.dump(value, handle)
-        os.replace(path, target)
+        _retry_windows_sharing(lambda: os.replace(path, target))
     finally:
         Path(path).unlink(missing_ok=True)
 
@@ -109,7 +123,8 @@ class HeartbeatService:
         self.state_path = self.directory / "status.json"
 
     def _state(self) -> dict[str, Any] | None:
-        if not self.state_path.is_file():
+        # Unlike status.json the lock file is never replaced while running.
+        if not self.lock.path.is_file():
             return None
         # A dead worker can leave a record but cannot retain the kernel lock.
         lock = RuntimeLock(self.lock.path)
@@ -117,7 +132,7 @@ class HeartbeatService:
             lock.release()
             return None
         try:
-            state = json.loads(self.state_path.read_text(encoding="utf-8"))
+            state = json.loads(_retry_windows_sharing(lambda: self.state_path.read_text(encoding="utf-8")))
             if not isinstance(state, dict) or uuid.UUID(str(state.get("run_id"))).hex != state["run_id"]:
                 return None
             return state
@@ -337,10 +352,12 @@ class HeartbeatService:
                     cancel.wait(min(1.0, max(0.5, schedule.next_at - time.monotonic())))
         finally:
             cancel.set()
-            runner.close()
-            self.state_path.unlink(missing_ok=True)
-            marker.unlink(missing_ok=True)
-            self.lock.release()
+            try:
+                runner.close()
+                _retry_windows_sharing(lambda: self.state_path.unlink(missing_ok=True))
+                marker.unlink(missing_ok=True)
+            finally:
+                self.lock.release()
         return 0
 
     def sweep(self, runner: SSHRunner, pool: ThreadPoolExecutor, cancel: CancellationToken, *,
