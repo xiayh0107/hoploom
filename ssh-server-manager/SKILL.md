@@ -107,6 +107,11 @@ the last successful connection. Checks expire after five minutes. Never
 describe an old success as live or call an authentication failure an outage.
 Refresh only the hosts the user asks to check.
 
+For `slurm-job-required`, explain that the account needs an active job on
+that node. Suggest a login node or a node in the user's allocation. Keep
+the last successful heartbeat time. Never report the node as offline or
+automatically submit a job, switch hosts or retry the command.
+
 For “心跳服务状态” read `hoploom heartbeat status --json` locally. Start
 recurring SSH logins only on an explicit request for ongoing monitoring.
 Use `hoploom heartbeat start --host ALIAS --json` for named hosts, repeating

@@ -130,6 +130,11 @@ the CLI reports `environment-not-selected`. List the available hosts and ask
 for a new choice. Never auto-retry on `recovery.candidates`. `env remove`
 uses the same confirmation and dependency checks as `server remove`.
 
+A check with `slurm-job-required` means the compute node requires an active
+Slurm job. The inventory keeps `availability` as `failed` and records the
+reason in `last_test_error_code`. Task results suggest `check-slurm-allocation`.
+Ask which allocated node or login host to use before changing the target.
+
 ## Background heartbeats
 
 ```bash

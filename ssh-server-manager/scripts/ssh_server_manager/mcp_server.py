@@ -36,6 +36,7 @@ from .ssh_runner import SSHError
 from .vault import VaultError
 from .application import ApplicationServices
 from .db import Database, DatabaseError
+from .host_metadata import SLURM_GUIDANCE, SLURM_JOB_REQUIRED
 from .paths import managed_ssh_config_path
 from .plugin_manifest import PluginError, find_operation
 from .plugin_runtime import render_argv, validate_operation_params
@@ -633,7 +634,7 @@ class McpServer:
             "alias": result.get("alias"),
             "latency_ms": result.get("latency_ms"),
             "error_code": result.get("error_code"),
-            "message": result.get("message"),
+            "message": SLURM_GUIDANCE if result.get("error_code") == SLURM_JOB_REQUIRED else result.get("message"),
             **self.services.hosts.recovery(result),
         }
 

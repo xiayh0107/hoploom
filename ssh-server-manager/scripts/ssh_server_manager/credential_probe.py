@@ -33,6 +33,7 @@ from typing import Any, Callable, Iterator
 
 from .askpass import HOST_KEY_CONFIRM_ENV
 from .db import Database, utc_now
+from .host_metadata import SLURM_GUIDANCE, SLURM_JOB_REQUIRED
 from .paths import original_ssh_config_path, runtime_dir
 from .process_args import _is_msys_executable
 from .ssh_config import quote_value, split_config_line
@@ -42,6 +43,7 @@ from .vault import VaultProtocol, get_vault
 
 
 _MESSAGES = {
+    SLURM_JOB_REQUIRED: SLURM_GUIDANCE,
     "authentication-failed": "The selected credential was not accepted.",
     "host-key-untrusted": "The host key is untrusted or has changed; verify it before testing again.",
     "timeout": "Credential authentication exceeded its deadline.",

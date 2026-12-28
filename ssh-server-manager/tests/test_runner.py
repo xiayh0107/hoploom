@@ -748,3 +748,41 @@ def test_windows_askpass_is_looked_up_where_pip_actually_installs_it():
     for scheme in ("nt", "nt_user"):
         scripts = sysconfig.get_path("scripts", scheme=scheme)
         assert str(Path(scripts) / "ssh-server-manager-askpass.exe") in candidates
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("Access denied: user alice (uid=99) has no active jobs on this node.\r\n"
+     "Permission denied (publickey).\r\nConnection timed out", "slurm-job-required"),
+    ("pam_slurm_adopt: access denied: user alice has no active job on this node", "slurm-job-required"),
+    ("Access denied by pam_slurm: you have no active jobs on this node.", "slurm-job-required"),
+    ("Access denied: no active jobs on this node.\nHost key verification failed.", "host-key-untrusted"),
+    ("Access denied: invalid account", "ssh-failed"),
+    ("No active jobs on this node.\nConnection timed out", "timeout"),
+    ("Access denied: user alice has no active jobs on another node.", "ssh-failed"),
+    ("** WARNING: connection is not using a post-quantum key exchange algorithm.\n"
+     "ssh: connect to host box port 22: Connection refused", "connection-refused"),
+])
+def test_slurm_denial_requires_specific_job_policy(text, expected):
+    assert classify_error(text, 255) == expected
+
+
+@pytest.mark.parametrize("timed_out", [False, True])
+def test_heartbeat_does_not_mistake_slurm_for_network_failure(password_runner, monkeypatch, timed_out):
+    from threading import Event
+
+    runner, host, config = password_runner
+    diagnostics = ("debug1: connect to address ::1 port 22: Connection refused\r\n"
+                   "Access denied: user fixture (uid=1234) has no active jobs on this node.\r\n"
+                   "Connection closed by UNKNOWN port 65535")
+
+    def capture(command, **kwargs):
+        if timed_out:
+            raise subprocess.TimeoutExpired(command, 4, stderr=diagnostics.encode())
+        return subprocess.CompletedProcess(command, 255, "", diagnostics)
+
+    monkeypatch.setattr("ssh_server_manager.execution.capture_command", capture)
+    assert runner.heartbeat(host, config, timeout=4, cancel=Event()) == "slurm-job-required"
+    monkeypatch.setattr(runner, "_capture", capture)
+    result = runner.test(host["id"])
+    assert result["error_code"] == "slurm-job-required"
+    assert result["message"].splitlines() == diagnostics.splitlines()[1:]

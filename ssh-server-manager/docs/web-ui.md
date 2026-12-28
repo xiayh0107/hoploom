@@ -94,6 +94,17 @@ timestamp. Status expires after five minutes even while the page stays open.
 device, while a rejected credential or unknown host key is a failed check.
 Use the status filter to find stale, unreachable or failed hosts separately.
 
+After a failed SSH check, read the reason and suggested next step. Expand
+**View diagnostic log** for the redacted details. Repeated warning lines
+appear once. **Hide details** also hides the log. **Choose another host**
+opens its saved details without attempting a connection.
+
+**Slurm job required** means the compute node rejected access because the
+account has no active job there. Check your allocation or use a login node.
+The status filter and the yellow indicator identify these hosts separately.
+This response clears any active offline alert without sending a recovery
+notification or changing the last successful heartbeat.
+
 For continuous updates open **Heartbeat · Off**. Select rows first to limit
 monitoring to those profiles. With no rows selected the service includes
 every saved host and future additions, even when a search filter is active.

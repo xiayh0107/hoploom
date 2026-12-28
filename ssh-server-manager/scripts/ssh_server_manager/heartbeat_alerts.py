@@ -6,7 +6,7 @@ import sqlite3
 from typing import Any
 
 from . import heartbeat_policies as policies
-from .host_metadata import UNREACHABLE_ERRORS
+from .host_metadata import SLURM_JOB_REQUIRED, UNREACHABLE_ERRORS
 from .validation import ValidationError
 
 
@@ -71,6 +71,17 @@ def observe(connection: sqlite3.Connection, host_id: str, now: str, error: str |
         "SELECT failures, offline FROM heartbeat_streaks WHERE server_id = ?", (host_id,),
     ).fetchone()
     failures, offline = row or (0, False)
+    if error == SLURM_JOB_REQUIRED:
+        # The node answered with an allocation policy, not a successful login.
+        # Retire stale network alarms without announcing a recovery.
+        if row:
+            connection.execute("DELETE FROM heartbeat_streaks WHERE server_id = ?", (host_id,))
+        if offline:
+            connection.execute(
+                "UPDATE heartbeat_events SET desktop_pending = 0 WHERE server_id = ? AND kind = 'offline' AND desktop_pending = 1",
+                (host_id,),
+            )
+        return
     if error is None:
         if not row:
             return
@@ -91,7 +102,7 @@ def observe(connection: sqlite3.Connection, host_id: str, now: str, error: str |
         kind = "offline"
     else:
         # An authentication, host key or local failure breaks a pending streak.
-        # Only a confirmed successful login closes an existing incident.
+        # It cannot establish that a previously unreachable endpoint answered.
         if row and not offline:
             connection.execute("DELETE FROM heartbeat_streaks WHERE server_id = ?", (host_id,))
         return

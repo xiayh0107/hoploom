@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState,type FormEvent,type KeyboardEvent as ReactKeyboardEvent} from 'react';
 import {api,json,segment,stream} from '../api';
-import {hostCount} from './hostInventory';
+import {availabilityLabels,hostCount,slurmJobRequired} from './hostInventory';
 import {useDialogState,useHash,useResource} from '../hooks';
 import type {AgentMetadata,Credential,CredentialDeletion,CredentialDeletionPreview,CredentialProbeResult,CredentialProbeStage,Host,KeyBrowserListing,KeyBrowserScope,KeyInspection,KeyMetadata,RuntimeInfo} from '../types';
 import {Button,EmptyState,ErrorNotice,Icon,Modal,PageHeader,StatusDot,relativeTime} from '../ui';
@@ -63,6 +63,7 @@ function CredentialDetail({credential,hosts,runtime,onSaved,onTest,onDelete,onRe
   const dirty=label.trim()!==credential.label||pathChanged||secretChanged||passphraseChanged,valid=!!label.trim();
   const changeCount=Number(label.trim()!==credential.label)+Number(pathChanged)+Number(secretChanged)+Number(passphraseChanged);
   const metadata=fresh?.key_metadata||(!pathChanged&&!clearPassphrase?credential.key_metadata:undefined),status:KeyStatus=checking?{tone:'faint',text:'Checking…'}:keyStatus(metadata,keyPath);
+  const restrictedTest = credential.last_test?.error_code === slurmJobRequired;
   const successTimes=users.map(h=>h.last_success_at).filter((value):value is string=>!!value),lastSuccess=(credential.last_test?.ok?[...successTimes,credential.last_test.checked_at]:successTimes).sort().at(-1);
   const eyebrow=credential.kind==='key'?`SSH key${metadata?.algorithm?` · ${metadata.algorithm.toUpperCase()}`:''}`:credential.kind==='agent'?'SSH agent':'Password';
   const fingerprint=credential.kind==='key'?shortFingerprint(metadata?.fingerprint):undefined;
@@ -85,8 +86,25 @@ function CredentialDetail({credential,hosts,runtime,onSaved,onTest,onDelete,onRe
         <ErrorNotice error={error}/>
       </div>
         <section className="usage-section" aria-labelledby="credential-usage-heading"><div className="usage-heading"><h3 id="credential-usage-heading">Used by {hostCount(users.length)}</h3><span>{lastSuccess?`Last successful auth ${relativeTime(lastSuccess)}`:'No successful auth yet'}</span></div>
-          {users.length?<ul className="usage-list">{users.map(host=>{const test=credential.last_test?.host_id===host.id?credential.last_test:undefined,failed=test?!test.ok:host.last_test_status==='failed',at=test?.checked_at||(failed?host.last_test_at:host.last_success_at||host.last_test_at),failure=test?'Auth rejected':host.last_test_error_code?.includes('auth')?'Auth rejected':'Check failed';return <li className={`usage-row${failed?' failed':''}`} key={host.id}><StatusDot tone={failed?'danger':at?'ok':'faint'}/><a className="usage-host" href={`#/hosts/${segment(host.alias)}`}>{host.alias}</a><span className="usage-target mono">{host.username}@{host.hostname}</span><span className={`usage-time${failed?' danger':''}`}>{failed?`${failure} · ${relativeTime(at)}`:at?relativeTime(at):'Never'}</span></li>;})}</ul>:<p className="usage-empty">No host uses this credential yet.</p>}
-          {credential.last_test&&<div className="usage-last-test"><StatusDot tone={credential.last_test.ok?'ok':'danger'}/><span><strong>Last test</strong> · {credential.last_test.host_alias} · {credential.last_test.ok?'Credential verified':'Failed'} · {relativeTime(credential.last_test.checked_at)}</span><span className="mono">{credential.last_test.method||''}</span></div>}
+          {users.length ? <ul className="usage-list">{users.map(host => {
+            const test = credential.last_test?.host_id === host.id ? credential.last_test : undefined;
+            const failed = test ? !test.ok : host.last_test_status === 'failed';
+            const at = test?.checked_at || (failed ? host.last_test_at : host.last_success_at || host.last_test_at);
+            const code = test ? test.error_code : host.last_test_error_code;
+            const restricted = failed && code === slurmJobRequired;
+            const failure = restricted ? availabilityLabels.restricted : code === 'authentication-failed' ? 'Auth rejected' : 'Check failed';
+            const tone = restricted ? 'warning' : failed ? 'danger' : at ? 'ok' : 'faint';
+            return <li className={`usage-row${failed && !restricted ? ' failed' : ''}`} key={host.id}>
+              <StatusDot tone={tone}/><a className="usage-host" href={`#/hosts/${segment(host.alias)}`}>{host.alias}</a>
+              <span className="usage-target mono">{host.username}@{host.hostname}</span>
+              <span className={`usage-time ${tone}`}>{failed ? `${failure} · ${relativeTime(at)}` : at ? relativeTime(at) : 'Never'}</span>
+            </li>;
+          })}</ul> : <p className="usage-empty">No host uses this credential yet.</p>}
+          {credential.last_test && <div className="usage-last-test">
+            <StatusDot tone={credential.last_test.ok ? 'ok' : restrictedTest ? 'warning' : 'danger'}/>
+            <span><strong>Last test</strong> · {credential.last_test.host_alias} · {credential.last_test.ok ? 'Credential verified' : restrictedTest ? availabilityLabels.restricted : 'Failed'} · {relativeTime(credential.last_test.checked_at)}</span>
+            <span className="mono">{credential.last_test.method || ''}</span>
+          </div>}
         </section>
         <div className="credential-spacer"/>
       </div>
@@ -155,6 +173,8 @@ function CredentialTest({credential,hosts,onClose,onComplete}:{credential:Creden
   if(!host)return null;
   const target=host.last_resolved_ip||host.hostname,connectionCodes=['connection-refused','dns-failed','network-unreachable','ssh-not-found','external-config-unsupported'];
   const connectionFailed=!!result&&!result.ok&&connectionCodes.includes(result.error_code||''),hostKeyFailed=!!result&&!result.ok&&result.error_code==='host-key-untrusted',authFailed=!!result&&!result.ok&&result.error_code==='authentication-failed';
+  const restricted = result?.error_code === slurmJobRequired;
+  const resultTone = result?.ok ? 'success' : restricted ? 'warning' : result ? 'danger' : '';
   const subject=credential.kind==='key'?'Public key':credential.kind==='password'?'Password':'Agent identity';
   // The probe reports route-wide outcomes, not separate target TCP/host-key proofs.
   const tones:Record<'connect'|'hostkey'|'auth',StepTone>=result?.ok?{connect:'ok',hostkey:'ok',auth:'ok'}:{
@@ -172,10 +192,10 @@ function CredentialTest({credential,hosts,onClose,onComplete}:{credential:Creden
     <div className="dialog-section host-section"><span className="field-label">Host</span><div className="host-choice"><span className="host-choice-main"><strong>{host.alias}</strong><small className="mono">{host.username}@{host.hostname}</small></span><span className="host-caret" aria-hidden="true">▾</span><select aria-label="Host" value={hostId} disabled={busy} data-initial-focus onChange={event=>{setHostId(event.target.value);setResult(undefined);setStages([]);setError(undefined);}}>{hosts.map(value=><option key={value.id} value={value.id}>{value.alias} — {value.username}@{value.hostname}</option>)}</select></div></div>
     <ol className="test-steps" aria-live="polite">{steps.map(step=><li className={`test-step ${step.tone}`} key={step.id}><span className="test-step-left"><span className={`status-dot ${step.tone==='failed'?'danger':step.tone==='ok'?'ok':step.tone==='running'?'warning':''}`} aria-hidden="true"/><span className="test-step-label">{step.label}</span><span className="sr-only">{step.tone==='failed'?'failed':step.tone==='ok'?'passed':step.tone==='running'?'running':step.tone==='unknown'?'not confirmed':'pending'}</span></span><span className="test-step-meta mono">{step.meta}</span></li>)}</ol>
     {busy&&stages.length>0&&<p className="test-result" role="status">{stages.at(-1)?.message}</p>}
-    {result&&<p className={`test-result ${result.ok?'success':'danger'}`}>{result.ok?'Credential verified. ':''}{result.message}</p>}
-    {result&&!result.ok&&<div className="test-hint">{connectionFailed?<p>Check the SSH route and that {target}:{host.port} is reachable, then run the test again.</p>:hostKeyFailed?<p>Verify the host key fingerprints along the route to {host.alias} before testing again. Do not bypass host-key verification.</p>:!authFailed?<p>The test did not confirm authentication. Resolve the reported error before retrying; this does not establish that the credential was rejected.</p>:host.proxy_jumps.length?<p>Check authentication on each jump host before changing the target credential. The rejected hop was not identified.</p>:credential.kind==='key'?<><p>Check ~{host.username}/.ssh/authorized_keys on {host.alias} and the server's public-key authentication policy. If this key is intended for the host, add its public half or assign a different credential.</p><pre className="test-command">{`ssh-copy-id -i ${publicKeyPath} ${host.username}@${target}`}</pre></>:credential.kind==='password'?<p>The password was rejected. Check the stored secret, or assign a different credential to this host.</p>:<p>The agent identity wasn't accepted on {host.alias}. Check ~{host.username}/.ssh/authorized_keys, or assign a different credential to this host.</p>}</div>}
+    {result&&<p className={`test-result ${resultTone}`}>{result.ok?'Credential verified. ':''}{result.message}</p>}
+    {result&&!result.ok&&!restricted&&<div className="test-hint">{connectionFailed?<p>Check the SSH route and that {target}:{host.port} is reachable, then run the test again.</p>:hostKeyFailed?<p>Verify the host key fingerprints along the route to {host.alias} before testing again. Do not bypass host-key verification.</p>:!authFailed?<p>The test did not confirm authentication. Resolve the reported error before retrying; this does not establish that the credential was rejected.</p>:host.proxy_jumps.length?<p>Check authentication on each jump host before changing the target credential. The rejected hop was not identified.</p>:credential.kind==='key'?<><p>Check ~{host.username}/.ssh/authorized_keys on {host.alias} and the server's public-key authentication policy. If this key is intended for the host, add its public half or assign a different credential.</p><pre className="test-command">{`ssh-copy-id -i ${publicKeyPath} ${host.username}@${target}`}</pre></>:credential.kind==='password'?<p>The password was rejected. Check the stored secret, or assign a different credential to this host.</p>:<p>The agent identity wasn't accepted on {host.alias}. Check ~{host.username}/.ssh/authorized_keys, or assign a different credential to this host.</p>}</div>}
     <ErrorNotice error={error}/>
-    <footer className="dialog-footer"><span className={`test-status ${result?.ok?'success':result?'danger':''}`}>{result?`${result.ok?'Verified':'Failed'} after ${footerDuration(result.latency_ms)}`:busy?'Authenticating…':'Not run yet'}</span><div className="footer-actions"><Button onClick={onClose}>Close</Button><Button variant="primary" disabled={busy||!hostId} onClick={()=>void run()}>{busy?'Running…':result?'Run again':'Run test'}</Button></div></footer>
+    <footer className="dialog-footer"><span className={`test-status ${resultTone}`}>{result?`${result.ok?'Verified':restricted?'Restricted':'Failed'} after ${footerDuration(result.latency_ms)}`:busy?'Authenticating…':'Not run yet'}</span><div className="footer-actions"><Button onClick={onClose}>Close</Button><Button variant="primary" disabled={busy||!hostId} onClick={()=>void run()}>{busy?'Running…':result?'Run again':'Run test'}</Button></div></footer>
   </Modal>;
 }
 type StepTone='ok'|'failed'|'running'|'pending'|'unknown';

@@ -2,7 +2,15 @@ import type {Host} from '../types';
 
 export type HostRow = {host: Host; label: string; child: boolean; parent: boolean; last: boolean; groupStart: boolean; groupSize: number};
 
-export const availabilityLabels: Record<Host['availability'], string> = {
+export const slurmJobRequired = 'slurm-job-required';
+
+// Keep the wire format compatible and distinguish access policy from network failures in the inventory.
+export function hostStatus(host: Host) {
+  return host.availability === 'failed' && host.last_test_error_code === slurmJobRequired ? 'restricted' : host.availability;
+}
+
+export const availabilityLabels: Record<ReturnType<typeof hostStatus>, string> = {
+  restricted: 'Slurm job required',
   online: 'Online', unreachable: 'Unreachable', failed: 'Check failed', stale: 'Stale', unknown: 'Not checked yet',
 };
 
@@ -11,6 +19,7 @@ export function hostCount(count: number) {
 }
 
 export function hostTone(host: Host) {
+  if (hostStatus(host) === 'restricted') return 'warning';
   if (host.availability === 'online') return 'ok';
   if (host.availability === 'unreachable' || host.availability === 'failed') return 'failed';
   return '';
@@ -24,7 +33,7 @@ export function visibleHostText(host: Host, details: boolean) {
 export function indexHosts(hosts: Host[], details: boolean) {
   const byId = new Map<string, Host>(), byAlias = new Map<string, Host>(), text = new Map<string, string>();
   const tags = new Map<string, number>(), blocked = new Map<string, string>();
-  let untagged = 0, online = 0, failing = 0, stale = 0, unchecked = 0;
+  let untagged = 0, online = 0, failing = 0, restricted = 0, stale = 0, unchecked = 0;
   for (const host of hosts) {
     byId.set(host.id, host); byAlias.set(host.alias, host); text.set(host.id, visibleHostText(host, details));
     if (!host.tags.length) untagged++;
@@ -38,11 +47,12 @@ export function indexHosts(hosts: Host[], details: boolean) {
     if (down) {blocked.set(host.id, down); continue;}
     if (host.availability === 'online') online++;
     else if (host.availability === 'stale') stale++;
+    else if (hostStatus(host) === 'restricted') restricted++;
     else if (hostTone(host) === 'failed') failing++;
     else unchecked++;
   }
   const scopes = [...tags].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([name, count]) => ({name, count}));
-  const summary = `${hostCount(hosts.length)} · ${online} online · ${failing} failing${blocked.size ? ` · ${blocked.size} blocked by a jump host` : ''} · ${stale} stale · ${unchecked} unchecked`;
+  const summary = `${hostCount(hosts.length)} · ${online} online · ${failing} failing${restricted ? ` · ${restricted} restricted` : ''}${blocked.size ? ` · ${blocked.size} blocked by a jump host` : ''} · ${stale} stale · ${unchecked} unchecked`;
   return {byId, byAlias, text, blocked, scopes, untagged, summary};
 }
 

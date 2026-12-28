@@ -34,7 +34,7 @@ _ACCEPTED_KEY_FILE = re.compile(r"^debug\d+: Found key in (.+):\d+$", re.MULTILI
 
 def connection_diagnostics(stderr: str) -> str:
     """Keep user-facing SSH failures free of the extra local debug metadata."""
-    return "\n".join(line for line in stderr.splitlines() if not re.match(r"^debug\d+:", line)).strip()
+    return "\n".join(line for line in stderr.splitlines() if not re.match(r"^\s*debug\d+:", line, re.I)).strip()
 
 
 def _run(command: list[str], deadline: float) -> subprocess.CompletedProcess[str] | None:

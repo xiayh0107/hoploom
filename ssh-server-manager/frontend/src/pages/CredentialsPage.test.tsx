@@ -121,6 +121,21 @@ it('runs the three-step credential test and shows the ssh-copy-id remedy after a
   expect(within(dialog).getByText('ssh-copy-id -i /key.pub deploy@alpha.invalid')).toBeTruthy();
 });
 
+it('reports an allocation restriction without suggesting a credential change', async () => {
+  const result = {ok:false, error_code:'slurm-job-required', message:'No active Slurm job on this node.',
+    latency_ms:412, checked_at:observed, host_id:'host-a', host_alias:'alpha', credential_id:'credential-a'};
+  mockedStream.mockImplementation(async (_path,_body,onEvent) => {onEvent({type:'result', result});});
+  render(<CredentialsPage {...props(credential({last_test:result}))}/>);
+  expect(screen.getByText(/Slurm job required/, {selector:'.usage-time.warning'})).toBeVisible();
+  expect(screen.queryByText(/Auth rejected/)).toBeNull();
+  fireEvent.click(screen.getByRole('button', {name:'Test on host…'}));
+  const dialog = within(screen.getByRole('dialog', {name:'Test Deploy password'}));
+  fireEvent.click(dialog.getByRole('button',{name:'Run test'}));
+  expect(await dialog.findByText('Restricted after 0.4 s')).toHaveClass('warning');
+  expect(dialog.getByText(result.message)).toBeVisible();
+  expect(dialog.queryByText(/rejected|ssh-copy-id/i)).toBeNull();
+});
+
 it('allows testing an unbound credential without mutating its host binding',async()=>{
   const value=credential({id:'unbound'});
   mockedStream.mockResolvedValue(undefined);

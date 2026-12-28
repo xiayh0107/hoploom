@@ -11,7 +11,10 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from . import heartbeat_alerts, heartbeat_policies
-from .host_metadata import address_scope, observation_time, sanitize_facts, sanitize_host_key, validate_geo, validate_resolved_ip
+from .host_metadata import (
+    SLURM_GUIDANCE, SLURM_JOB_REQUIRED, address_scope, observation_time, sanitize_facts, sanitize_host_key,
+    validate_geo, validate_resolved_ip,
+)
 from .paths import database_path, ensure_private_dir
 from .validation import (
     ALIAS_RE,
@@ -1926,6 +1929,8 @@ class Database:
             if expected_endpoint is not None and expected_endpoint != (current["hostname"], current["port"]):
                 return current
             checked_at = utc_now()
+            if error_code == SLURM_JOB_REQUIRED:
+                message = SLURM_GUIDANCE
             connection.execute(
                 """
                 UPDATE servers SET last_test_at = ?, last_test_status = ?, last_test_latency_ms = ?,
@@ -1934,8 +1939,8 @@ class Database:
                 """,
                 (checked_at, status, latency_ms, error_code, message[:500], checked_at, status, checked_at, current["id"]),
             )
-            if status == "ok":
-                heartbeat_alerts.observe(connection, current["id"], checked_at, None)
+            if status == "ok" or error_code == SLURM_JOB_REQUIRED:
+                heartbeat_alerts.observe(connection, current["id"], checked_at, None if status == "ok" else error_code)
         return self.get_server(current["id"])
 
     def record_heartbeat(self, snapshot: dict[str, Any], *, latency_ms: int, error_code: str | None) -> bool:
@@ -1946,14 +1951,16 @@ class Database:
         """
         with self.transaction() as connection:
             now = utc_now()
+            message = "SSH heartbeat failed" if error_code else "SSH heartbeat succeeded"
+            if error_code == SLURM_JOB_REQUIRED:
+                message = SLURM_GUIDANCE
             result = connection.execute(
                 """UPDATE servers SET last_test_at = ?, last_test_status = ?, last_test_latency_ms = ?,
                        last_test_error_code = ?, last_test_message = ?,
                        last_success_at = CASE WHEN ? IS NULL THEN ? ELSE last_success_at END
                    WHERE id = ? AND updated_at = ? AND last_test_at IS ? AND alias = ?
                      AND hostname = ? AND port = ? AND username = ? AND credential_id IS ?""",
-                (now, "failed" if error_code else "ok", latency_ms, error_code,
-                 "SSH heartbeat failed" if error_code else "SSH heartbeat succeeded", error_code, now,
+                (now, "failed" if error_code else "ok", latency_ms, error_code, message, error_code, now,
                  snapshot["id"], snapshot["updated_at"], snapshot["last_test_at"], snapshot["alias"],
                  snapshot["hostname"], snapshot["port"], snapshot["username"], snapshot["credential_id"]),
             )

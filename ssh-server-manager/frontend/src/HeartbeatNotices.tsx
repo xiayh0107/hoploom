@@ -41,7 +41,8 @@ export default function HeartbeatNotices({alerts, policies, hosts}: {
         if (!(policies?.[event.host_id]?.enabled ?? alerts.settings.enabled)) return false;
         if (seen.has(event.host_id) || (event.id <= previous && !current.includes(event.id))) return false;
         seen.add(event.host_id);
-        return true;
+        // A Slurm denial can clear an outage without a new recovery event.
+        return event.kind !== 'offline' || alerts.offline_ids.includes(event.host_id);
       }).slice(0, 3).map(event => event.id);
     });
   }, [alerts, policies]);

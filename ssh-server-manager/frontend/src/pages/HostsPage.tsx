@@ -5,12 +5,13 @@ import {useDialogState, usePreference, useResource} from '../hooks';
 import type {Credential, Diagnosis, Host, HostRoute, PluginSummary, PluginViewResponse, RuntimeInfo, SavedPath, Skill, TestResult, Workspace} from '../types';
 import {CredentialEditor} from './CredentialsPage';
 import {usePreviewObservation} from './usePreviewObservation';
-import {availabilityLabels, hostCount, hostRows, hostTone, indexHosts} from './hostInventory';
+import {availabilityLabels, hostCount, hostRows, hostStatus, hostTone, indexHosts} from './hostInventory';
 import {useHostWindow} from './useHostWindow';
 import type {HeartbeatMonitor} from '../useHeartbeat';
 import HeartbeatControl from './HeartbeatControl';
 import {BulkTags, HostTools, SavedFilters, TaskLinks, type HostAction, type TerminalTask} from './HostTools';
-import {FirstHost, ImportDialog, checkGuidance} from './HostOnboarding';
+import {FirstHost, ImportDialog} from './HostOnboarding';
+import {CheckFailure} from './CheckFailure';
 import HeartbeatPolicyEditor, {describeHeartbeat} from './HeartbeatPolicyEditor';
 export {visibleHostText} from './hostInventory';
 import {Badge, Button, EmptyState, ErrorNotice, Field, Icon, KeyHint, Modal, PageHeader, formatDate, relativeTime} from '../ui';
@@ -19,9 +20,10 @@ const PluginBlockRenderer = lazy(() => import('../components/PluginBlockRenderer
 
 type Props = {hosts: Host[]; credentials: Credential[]; runtime: RuntimeInfo; onRefresh: (hostIds?: string[]) => Promise<void>; hash: string; onCreateCredential: (done: (credential: Credential) => void) => void; monitor?: HeartbeatMonitor};
 export function statusLabel(host: Host) {
-  const label = availabilityLabels[host.availability];
+  const status = hostStatus(host);
+  const label = availabilityLabels[status];
   if (host.availability === 'online' && host.last_test_latency_ms != null) return `${label} · ${host.last_test_latency_ms} ms`;
-  if (host.availability === 'failed') return host.last_test_error_code?.replaceAll('-', ' ') || label;
+  if (status === 'failed') return host.last_test_error_code?.replaceAll('-', ' ') || label;
   return label;
 }
 const systemMarks: Record<string,string> = {linux:'LX',ubuntu:'Ub',debian:'Db',fedora:'Fd',centos:'Ce',almalinux:'Al',rocky:'Rk',arch:'Ar',macos:'Mc',darwin:'Mc',windows:'Wi',freebsd:'FB'};
@@ -35,7 +37,7 @@ export default function HostsPage({hosts, credentials, runtime, onRefresh, hash,
   const [observationResults, setObservationResults] = useDialogState<TestResult[] | null>('host-observation-results',null), [bulkAction, setBulkAction] = useState<'test' | 'observe' | null>(null);
   const [policyIds, setPolicyIds] = useDialogState<string[] | null>('heartbeat-policies', null);
   const canConfigure = monitor?.policies && monitor.alerts && monitor.policyCursor;
-  const [failedCheck, setFailedCheck] = useState<string>();
+  const [failedCheck, setFailedCheck] = useState<{id: string; result: TestResult; priorCheck?: string | null}>();
   const monitored = useMemo(() => {
     const ids = monitor?.status?.host_ids;
     return ids ? new Set(ids) : null;
@@ -62,6 +64,15 @@ export default function HostsPage({hosts, credentials, runtime, onRefresh, hash,
   };
   const routeAlias = (() => {try {return decodeURIComponent(hash.split('?')[0].split('/')[2] || '');} catch {return '';}})();
   const inventory = useMemo(() => indexHosts(hosts, details), [hosts, details]);
+  useEffect(() => {
+    if (!failedCheck) return;
+    const current = inventory.byId.get(failedCheck.id);
+    // A newer heartbeat supersedes a login failure. A failed facts probe can
+    // still be useful after a successful login.
+    if (!current || current.alias !== failedCheck.result.alias ||
+        (failedCheck.priorCheck !== undefined && current.last_test_at !== failedCheck.priorCheck &&
+          current.last_test_error_code !== failedCheck.result.error_code)) setFailedCheck(undefined);
+  }, [failedCheck, inventory]);
   const selectedHost = inventory.byAlias.get(routeAlias) || inventory.byId.get(routeAlias);
   const target = tools && inventory.byId.get(tools.id);
   const recent = recentIds.map(id => inventory.byId.get(id)).filter((h): h is Host => !!h);
@@ -79,7 +90,7 @@ export default function HostsPage({hosts, credentials, runtime, onRefresh, hash,
     if (status === 'lastFailed') return host.last_test_status === 'failed';
     if (status === 'viewed') return recentIds.includes(host.id);
     if (status === 'default') return host.is_default;
-    return status === 'any' || (inventory.blocked.has(host.id) ? 'blocked' : host.availability) === status;
+    return status === 'any' || (inventory.blocked.has(host.id) ? 'blocked' : hostStatus(host)) === status;
   }), [hosts, inventory, deferredQuery, tag, status, recentIds]);
   const rows = useMemo(() => hostRows(filtered, group), [filtered, group]);
   const windowed = hosts.length > 200;
@@ -110,10 +121,14 @@ export default function HostsPage({hosts, credentials, runtime, onRefresh, hash,
     }
     await finish(result);
   });
+  const failureNotice = failedCheck && <CheckFailure alias={selectedHost ? undefined : failedCheck.result.alias}
+    code={failedCheck.result.error_code} log={details ? failedCheck.result.message : null}>
+    <HostPicker hosts={hosts} exclude={failedCheck.id}/>
+  </CheckFailure>;
   const progress = active && <ProbeProgress probe={active} counts={runtime.capabilities.operation_counts}/>;
   const check = (host: Host) => probe<TestResult>(`Checking ${host.alias}`, `/hosts/${segment(host.id)}/test`, {timeout: 8}, async result => {
-    if (!result.ok) setFailedCheck(host.id);
-    setNotice(`${host.alias} · ${details ? result.message : result.ok ? 'Connection succeeded' : 'Check failed'}${result.ok ? '' : ' ' + checkGuidance(result.error_code)}`);
+    if (!result.ok) setFailedCheck({id: host.id, result, priorCheck: host.last_test_at});
+    else setNotice(`${host.alias} · ${details ? result.message : 'Connection succeeded'}`);
     await onRefresh([host.id]);
   });
   const toggleDefault = (host: Host) => action(async () => {
@@ -125,7 +140,8 @@ export default function HostsPage({hosts, credentials, runtime, onRefresh, hash,
     hidePreview();
     return probe<TestResult>(`Observing ${host.alias}`, `/hosts/${segment(host.id)}/observe`, {timeout: 8}, async result => {
       await onRefresh([host.id]);
-      setNotice(`${host.alias} · ${result.ok ? 'Host info collected' : 'Observation failed. ' + checkGuidance(result.error_code)}`);
+      if (!result.ok) setFailedCheck({id: host.id, result});
+      else setNotice(`${host.alias} · Host info collected`);
     });
   };
   const batch = async (kind: 'test' | 'observe', identifiers: string[] = [...selection]) => {
@@ -205,9 +221,8 @@ export default function HostsPage({hosts, credentials, runtime, onRefresh, hash,
     {!details && <div className="privacy-notice" role="status"><Icon name="shield" size={14}/><p>Addresses, users, locations, credential names and notes are masked, and copying them is disabled. Search only matches what is visible.</p><button className="privacy-reveal" aria-label="Show details" onClick={() => setDetails(true)}>Show details · ⇧H</button></div>}
     {!selectedHost && progress}
     {!selectedHost && !confirmDelete && <ErrorNotice error={error}/>}
-    {!selectedHost && notice && <div role="status" className={failedCheck ? 'notice danger' : 'notice'}>{notice}
-      {failedCheck && <HostPicker hosts={hosts} exclude={failedCheck}/>}
-    </div>}
+    {!selectedHost && notice && <div role="status" className="notice">{notice}</div>}
+    {!selectedHost && failureNotice}
     <div className="hosts-toolbar">
       <label className="search-box search-field"><Icon name="search"/><input aria-label="Search hosts" onKeyDown={event => {
         if (event.key === 'Escape') event.currentTarget.blur();
@@ -278,16 +293,21 @@ export default function HostsPage({hosts, credentials, runtime, onRefresh, hash,
     </div>}
     {!!filtered.length && <div className="hosts-footer"><span>Showing {filtered.length === hosts.length ? hostCount(hosts.length) : `${filtered.length} of ${hostCount(hosts.length)}`}. Select rows to run checks, edit tags or configure heartbeat in bulk.</span><span className="footer-hints"><span><KeyHint>↑↓</KeyHint>move</span><span><KeyHint>↵</KeyHint>open details</span></span></div>}
     {previewHost && preview && <HostPreview host={observation.host || previewHost} anchor={preview.anchor} loading={observation.loading} failed={observation.failed}/>}
-    {selectedHost && !legacyCredential && <HostDetails progress={progress || (messageTarget === selectedHost.id && notice && <div role="status" className="notice">{notice}</div>)} links={<TaskLinks host={selectedHost} disabled={!details} open={mode => setTools({id: selectedHost.id, mode})}/>} key={selectedHost.id} host={selectedHost} hosts={hosts} credentials={credentials} onClose={() => {location.hash = '#/hosts';}} onRefresh={onRefresh} onEdit={() => edit(selectedHost)} onCheck={() => void check(selectedHost)} onObserve={() => void observe(selectedHost)} onDiagnose={() => void diagnose(selectedHost)} onFiles={() => files(selectedHost)} onCopy={() => void copy(selectedHost)} onTags={() => setTagging([selectedHost])} onDefault={() => void toggleDefault(selectedHost)}
+    {selectedHost && !legacyCredential && <HostDetails failure={failedCheck?.id === selectedHost.id && failureNotice} progress={progress || (messageTarget === selectedHost.id && notice && <div role="status" className="notice">{notice}</div>)} links={<TaskLinks host={selectedHost} disabled={!details} open={mode => setTools({id: selectedHost.id, mode})}/>} key={selectedHost.id} host={selectedHost} hosts={hosts} credentials={credentials} onClose={() => {location.hash = '#/hosts';}} onRefresh={onRefresh} onEdit={() => edit(selectedHost)} onCheck={() => void check(selectedHost)} onObserve={() => void observe(selectedHost)} onDiagnose={() => void diagnose(selectedHost)} onFiles={() => files(selectedHost)} onCopy={() => void copy(selectedHost)} onTags={() => setTagging([selectedHost])} onDefault={() => void toggleDefault(selectedHost)}
       heartbeat={canConfigure && monitor ? <><dt><Icon name="pulse" size={14}/>Monitoring</dt>
         <dd><button className="link-button" aria-haspopup="dialog" onClick={() => setPolicyIds([selectedHost.id])}>Heartbeat settings</button>
           <small>{describeHeartbeat(monitor, monitor.policies?.[selectedHost.id])}</small></dd></> : undefined} onRemove={() => setConfirmDelete(selectedHost)} actionError={error} busy={busy}/>}
     {legacyCredential && selectedHost && <LegacyCredential key={selectedHost.id} host={selectedHost} credential={credentials.find(c=>c.id===selectedHost.credential_id)} runtime={runtime} onRefresh={onRefresh}/>}
     {editing && <HostEditor host={editing === 'new' ? undefined : editing} duplicate={duplicate} credentials={credentials} hosts={hosts} onCreateCredential={onCreateCredential} onClose={() => {setEditing(null); if (legacyCredential) location.hash = '#/hosts';}} onSaved={async () => {await onRefresh(); setEditing(null); if (legacyCredential) location.hash = '#/hosts';}}/>}
     {confirmDelete && <Modal title={`Remove ${confirmDelete.alias}?`} onClose={() => setConfirmDelete(null)}><ErrorNotice error={error}/><p>This removes the saved host, directories, bindings and tunnel profiles. Open forwards for this host will close. Credentials and the remote server stay unchanged.</p><p>Any conversation using this host will need a new selection.{confirmDelete.is_default && ' The default execution host will be cleared.'}</p><div className="modal-footer"><Button onClick={() => setConfirmDelete(null)}>Cancel</Button><Button variant="danger" disabled={busy} onClick={() => void action(async () => {await api(`/hosts/${segment(confirmDelete.id)}`, json('DELETE')); setConfirmDelete(null); await onRefresh(); location.hash = '#/hosts';})}>Remove host</Button></div></Modal>}
-    {diagnosis && <Modal title={`Diagnosis · ${diagnosis.alias}`} onClose={() => setDiagnosis(null)}><div className="stack">{diagnosis.checks.map(check => <div key={check.id}><Badge tone={check.status}>{check.status}</Badge> <strong>{check.label}</strong><p className="muted">{check.message}</p></div>)}</div></Modal>}
-    {results && <BatchResults title="Batch check results" results={results} onClose={() => setResults(null)}/>}
-    {observationResults && <BatchResults title="Host info results" results={observationResults} onClose={() => setObservationResults(null)}/>}
+    {diagnosis && <Modal title={`Diagnosis · ${diagnosis.alias}`} onClose={() => setDiagnosis(null)}>
+      <div className="stack">{diagnosis.checks.map(check => check.status === 'failed'
+        ? <CheckFailure key={check.id} alias={check.label} code={check.error_code} log={details ? check.message : null}/>
+        : <div key={check.id}><Badge tone={check.status}>{check.status}</Badge> <strong>{check.label}</strong>
+            <p className="muted">{check.message}</p></div>)}</div>
+    </Modal>}
+    {results && <BatchResults showDetails={details} title="Batch check results" results={results} onClose={() => setResults(null)}/>}
+    {observationResults && <BatchResults showDetails={details} title="Host info results" results={observationResults} onClose={() => setObservationResults(null)}/>}
     {importing && <ImportDialog onClose={() => setImporting(false)} onSaved={onRefresh}/>}
     {policyIds && canConfigure && monitor && <HeartbeatPolicyEditor hosts={hosts} ids={policyIds} monitor={monitor}
       onClose={() => setPolicyIds(null)} onSaved={() => {
@@ -303,8 +323,11 @@ export default function HostsPage({hosts, credentials, runtime, onRefresh, hash,
   </div>;
 }
 
-function BatchResults({title, results, onClose}: {title: string; results: TestResult[]; onClose: () => void}) {
-  return <Modal title={title} onClose={onClose}><div className="stack">{results.map(result => <div key={result.alias}><Badge tone={result.ok ? 'ok' : 'failed'}>{result.ok ? 'OK' : 'Failed'}</Badge> <strong>{result.alias}</strong><p className="muted">{result.message}</p></div>)}</div></Modal>;
+function BatchResults({title, results, onClose, showDetails}: {showDetails: boolean; title: string; results: TestResult[]; onClose: () => void}) {
+  return <Modal title={title} onClose={onClose}><div className="stack">{results.map(result => result.ok
+    ? <div key={result.alias}><Badge tone="ok">OK</Badge> <strong>{result.alias}</strong><p className="muted">{result.message}</p></div>
+    : <CheckFailure key={result.alias} alias={result.alias} code={result.error_code} log={showDetails ? result.message : null}/>
+  )}</div></Modal>;
 }
 
 const ROW_ACTIONS: HostAction[] = [
@@ -340,7 +363,7 @@ function HostPicker({hosts, exclude}: {hosts: Host[]; exclude: string}) {
       if (choice) location.hash = hostHash(choice);
     }}>
       <option value="" disabled>Open host details…</option>
-      {options.map(host => <option key={host.id} value={host.id}>{host.alias} · {availabilityLabels[host.availability]}{host.is_default ? ' · Default' : ''}</option>)}
+      {options.map(host => <option key={host.id} value={host.id}>{host.alias} · {availabilityLabels[hostStatus(host)]}{host.is_default ? ' · Default' : ''}</option>)}
     </select>
   </label>;
 }
@@ -354,7 +377,7 @@ function StatusCell({host, reason, live}: {host: Host; reason?: string; live?: b
   const label = reason ? `Blocked via ${reason}` : statusLabel(host);
   return <div className="status-cell" title={`${label} · Last heartbeat: ${heartbeat ? formatDate(heartbeat) : 'Never'} · Last success: ${formatDate(host.last_success_at)} · Last check: ${formatDate(host.last_test_at)} · ${host.last_test_error_code || label}`}>
     <span className="status-line"><span className={`status-dot ${tone || 'idle-ring'}`}/><span className={`status-text ${tone || 'muted'}`}>{label}</span></span>
-    <small>{host.last_test_status === 'failed' && host.last_test_error_code ? host.last_test_error_code.replaceAll('-', ' ') + ' · ' : ''}{heartbeat ? <time dateTime={heartbeat}>{recent ? heartbeatTime.format(stamp) : relativeTime(heartbeat)}</time> : 'Never'}</small>
+    <small>{host.availability === 'unreachable' && host.last_test_error_code ? host.last_test_error_code.replaceAll('-', ' ') + ' · ' : ''}{heartbeat ? <time dateTime={heartbeat}>{recent ? heartbeatTime.format(stamp) : relativeTime(heartbeat)}</time> : 'Never'}</small>
   </div>;
 }
 
@@ -464,7 +487,7 @@ function PreviewMeter({label, icon, loading, value, percent, note}: {label: stri
   return <div className="preview-row has-meter"><div className="preview-row-main"><span className="preview-label"><Icon name={icon} size={14}/>{label}</span><PreviewValue label={label} value={value} loading={loading}/></div><span className={`preview-meter${pending ? ' preview-skeleton' : ''}`}><span style={{width: `${percent || 0}%`}}/></span><span className="preview-meter-note">{pending ? <span className="preview-skeleton short" aria-hidden="true"/> : note}</span></div>;
 }
 
-function HostDetails({progress, links, host, hosts, heartbeat, onClose, onRefresh, onEdit, onCheck, onObserve, onDiagnose, onFiles, onCopy, onTags, onDefault, onRemove, actionError, busy}: {progress: ReactNode; links: ReactNode; host: Host; hosts: Host[]; heartbeat?: ReactNode; credentials: Credential[]; onClose: () => void; onRefresh: () => Promise<void>; onEdit: () => void; onCheck: () => void; onObserve: () => void; onDiagnose: () => void; onFiles: () => void; onCopy: () => void; onTags: () => void; onDefault: () => void; onRemove: () => void; actionError?: unknown; busy: boolean}) {
+function HostDetails({progress, failure, links, host, hosts, heartbeat, onClose, onRefresh, onEdit, onCheck, onObserve, onDiagnose, onFiles, onCopy, onTags, onDefault, onRemove, actionError, busy}: {progress: ReactNode; failure?: ReactNode; links: ReactNode; host: Host; hosts: Host[]; heartbeat?: ReactNode; credentials: Credential[]; onClose: () => void; onRefresh: () => Promise<void>; onEdit: () => void; onCheck: () => void; onObserve: () => void; onDiagnose: () => void; onFiles: () => void; onCopy: () => void; onTags: () => void; onDefault: () => void; onRemove: () => void; actionError?: unknown; busy: boolean}) {
   const {data: workspace,error: workspaceError,reload} = useResource<Workspace>(`/hosts/${segment(host.id)}/workspace`), {data: route,error: routeError,reload:reloadRoute} = useResource<HostRoute>(`/hosts/${segment(host.id)}/route`);
   const [notes,setNotes] = useState(host.notes), [error,setError] = useState<unknown>(), [saving,setSaving] = useState(false), [binding,setBinding] = useDialogState('host-skills',false), [bindingPlugins,setBindingPlugins] = useDialogState('host-plugins',false), [addingPath,setAddingPath] = useState(false), [pathLabel,setPathLabel] = useState(''), [pathValue,setPathValue] = useState('');
   const [serviceRun,setServiceRun] = useState<{pluginKey: string; operation: string; loading: boolean; response?: PluginViewResponse; error?: unknown} | null>(null);
@@ -488,7 +511,7 @@ function HostDetails({progress, links, host, hosts, heartbeat, onClose, onRefres
   const index = hosts.findIndex(value => value.id === host.id), jump = host.proxy_jumps[host.proxy_jumps.length - 1];
   const step = (delta: number) => {if (hosts.length < 2) return;const next = hosts[(index + delta + hosts.length) % hosts.length];location.hash = `#/hosts/${segment(next.alias)}`;};
   const hops = route?.hops || [];
-  const routeLabels = useMemo(() => new Map(hosts.map(item => [item.alias, availabilityLabels[item.availability]])), [hosts]);
+  const routeLabels = useMemo(() => new Map(hosts.map(item => [item.alias, availabilityLabels[hostStatus(item)]])), [hosts]);
   const memory = parseMemory(host.facts?.memory), disk = parseDisk(host.facts?.disk);
   const systemRows: {label: string; value: string; icon: string; mono?: boolean; meter?: {percent: number; note: string}}[] = [
     {label: 'Kernel', value: host.facts?.kernel || '—', icon: 'terminal', mono: true},
@@ -516,11 +539,9 @@ function HostDetails({progress, links, host, hosts, heartbeat, onClose, onRefres
           {host.credential_id ? 'Identity selected. ' : <>Use the default SSH identity or <button className="link-button" onClick={onEdit}>choose a credential</button> in Edit. </>}
           Run check signs in to {host.alias} over SSH. Only continue if authorized.
         </div>}
-        {host.last_test_status === 'failed' && <div className="notice danger">
-          Last check failed{host.last_test_error_code && ` · ${host.last_test_error_code.replaceAll('-', ' ')}`}.
-          <p>{checkGuidance(host.last_test_error_code)}</p>
+        {failure || (host.last_test_status === 'failed' && <CheckFailure code={host.last_test_error_code}>
           <HostPicker hosts={hosts} exclude={host.id}/>
-        </div>}
+        </CheckFailure>)}
         <p className="muted">Last success · {host.last_success_at ? formatDate(host.last_success_at) : 'Never'}. Checks sign in over SSH. The local audit log records the alias and result. Credentials stay in the local vault.</p>
         <div className="identity-chips">{host.tags.map(name => <span className="tag-chip" key={name}><span className={`tag-dot ${tagTone(name)}`}/>{name}</span>)}{host.facts?.os_pretty && <span className="info-chip">{host.facts.os_pretty}{host.facts.arch ? ` · ${host.facts.arch}` : ''}</span>}<span className="info-chip">{scopeLabel(host.address_scope)}</span><button className="tag-chip empty" onClick={onTags}>+ Tag</button></div>
         {typeof host.is_default === 'boolean' && <div className="execution-default">

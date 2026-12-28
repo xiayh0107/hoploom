@@ -222,6 +222,13 @@ def test_check_failure_message_is_redacted_sanitized_and_bounded(database, monke
     assert database.get_server("box")["last_test_message"] == result["message"][:500]
 
 
+def test_repeated_multiline_prompts_are_redacted_before_deduplication(database, monkeypatch, tmp_path):
+    local_commands(monkeypatch, tmp_path, ssh_status=255,
+                   debug="  DEBUG1: private path\r\ntoken:\nfixture-one\ntoken:\nfixture-two\nPermission denied.")
+    result = SSHRunner(database, ssh_binary="ssh").test("box")
+    assert result["message"].splitlines() == ["token:", "[REDACTED]", "Permission denied."]
+
+
 def test_multiple_saved_keys_require_negotiation_evidence(database, monkeypatch, tmp_path):
     one, _ = key()
     two, expected = key(b"y")
@@ -315,3 +322,24 @@ def test_identity_summary_sanitizes_response_and_closed_logo():
     assert len(facts["os"]) == 500
     assert facts["os_pretty"] == facts["os"]
     assert facts["kernel"] == "Linux"
+
+
+@pytest.mark.parametrize("separator", ["\n", "\r\n", ""])
+def test_ssh_check_keeps_one_warning_and_preserves_slurm_diagnostics(database, monkeypatch, tmp_path, separator):
+    warning = ("** WARNING: connection is not using a post-quantum key exchange algorithm.\r\n"
+               "** See https://openssh.com/pq.html")
+    denial = "Access denied: user fixture (uid=1234) has no active jobs on this node."
+    end = "Connection closed by UNKNOWN port 65535"
+    diagnostics = (f"debug1: private path\n{warning}{separator}{warning}{separator}{denial}\r\n"
+                   f"{end}\r\ntoken=hidden\x1b\u202e")
+    local_commands(monkeypatch, tmp_path, ssh_status=255, debug=diagnostics)
+    runner = SSHRunner(database, ssh_binary="ssh")
+    result = runner.test("box")
+    assert not result["ok"] and result["error_code"] == "slurm-job-required"
+    assert result["message"].splitlines() == [*warning.splitlines(), denial, end, "token=[REDACTED]"]
+    saved = database.get_server("box")
+    assert saved["last_success_at"] is None
+    assert "Slurm" in saved["last_test_message"] and "uid=" not in saved["last_test_message"]
+    diagnosis = runner.diagnose("box")
+    assert diagnosis["checks"][1]["message"] == result["message"]
+    assert [item["status"] for item in diagnosis["checks"][1:]] == ["failed", "skipped", "skipped"]

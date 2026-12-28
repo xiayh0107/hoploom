@@ -335,7 +335,9 @@ def capture_command(command: list[str], *, env: dict[str, str], input_text: str 
     if result.reason == "timeout":
         if operation:
             operation.check()
-        raise subprocess.TimeoutExpired(command, timeout)
+        # As with subprocess.run, the bounded stderr may contain a definitive
+        # SSH access refusal before a proxy child times out during shutdown.
+        raise subprocess.TimeoutExpired(command, timeout, stderr=result.stderr)
     if result.reason == "output_limit":
         raise OperationError("Remote output exceeded the configured limit", "output_limit")
     if result.reason == "cleanup_failed":

@@ -220,3 +220,36 @@ def test_desktop_command_treats_text_as_data_and_has_bounded_failure(monkeypatch
         assert message not in command[-1] and options["env"]["HOPLOOM_BODY"] == message
     else:
         assert command[-1] == message and message not in "".join(command[:-1])
+
+
+@pytest.mark.parametrize("manual", [False, True])
+def test_slurm_restriction_resets_outages_without_faking_a_recovery(service, manual):
+    db = service.database
+    service.configure_alerts(enabled=True, failure_threshold=2, desktop_enabled=True)
+    beat(service, error=None)
+    success = db.get_server("alpha")["last_success_at"]
+
+    def restricted():
+        if manual:
+            db.record_test("alpha", status="failed", latency_ms=1, error_code="slurm-job-required", message="No job")
+        else:
+            beat(service, error="slurm-job-required")
+        return service.snapshot()
+
+    beat(service)
+    for _ in range(3):
+        snapshot = restricted()
+        assert not snapshot["alerts"]["recent"] and not snapshot["alerts"]["offline_ids"]
+        change = snapshot["changes"][0]
+        assert change["availability"] == "failed" and change["last_test_error_code"] == "slurm-job-required"
+        assert change["last_heartbeat_at"] == success
+    assert not beat(service)["recent"]
+    assert beat(service)["offline_ids"] == [db.get_server("alpha")["id"]]
+    beat(service, alias="beta")
+    beat(service, alias="beta")
+    assert restricted()["alerts"]["offline_ids"] == [db.get_server("beta")["id"]]
+    with closing(db.connect()) as connection:
+        assert [row[0] for row in connection.execute(
+            "SELECT server_id FROM heartbeat_events WHERE desktop_pending = 1"
+        )] == [db.get_server("beta")["id"]]
+    assert [event["kind"] for event in beat(service, error=None)["recent"]] == ["offline", "offline"]

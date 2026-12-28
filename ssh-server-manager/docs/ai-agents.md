@@ -318,6 +318,11 @@ Read `hoploom heartbeat status --json` for the last batch and paused IDs,
 and `hoploom env list --json` for individual timestamps. Stop with
 `hoploom heartbeat stop --json` when requested.
 
+If a check returns `slurm-job-required`, tell the user the compute node
+requires an active job. Check the allocation with the user or suggest a
+login node. The last successful heartbeat stays unchanged. Avoid reporting
+an outage, retrying automatically or submitting work to obtain access.
+
 “Start at login for gpu01” authorizes
 `hoploom heartbeat autostart enable --host gpu01 --json`. A request to
 monitor now leaves login startup off unless it was already enabled.

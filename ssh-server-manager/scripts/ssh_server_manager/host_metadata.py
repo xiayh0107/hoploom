@@ -12,6 +12,8 @@ from .validation import ValidationError
 
 CHECK_FRESHNESS = timedelta(minutes=5)
 UNREACHABLE_ERRORS = {"timeout", "dns-failed", "network-unreachable", "connection-refused"}
+SLURM_JOB_REQUIRED = "slurm-job-required"
+SLURM_GUIDANCE = "No active Slurm job on this node. Request an allocation or choose a login node."
 
 
 def availability(host: dict[str, Any], *, now: datetime | None = None) -> dict[str, Any]:

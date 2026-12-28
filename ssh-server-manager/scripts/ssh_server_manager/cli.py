@@ -18,6 +18,7 @@ from . import __version__, dependencies, task_results
 from .application import ApplicationServices, CredentialApplicationService
 from .db import ConflictError, Database, DatabaseError, NotFoundError
 from .geoip import capability as geoip_capability
+from .host_metadata import SLURM_GUIDANCE, SLURM_JOB_REQUIRED
 from .mosh import mosh_capability
 from .mounts import list_mounts, mount_capability
 from .mounts import mount as mount_host
@@ -1594,6 +1595,8 @@ def handle(args: argparse.Namespace) -> int:
             from . import audit
             result = services.diagnostics.test(args.alias, timeout=args.timeout)
             audit.record_probe(result, actor="cli")
+            if not args.json and result.get("error_code") == SLURM_JOB_REQUIRED:
+                result = {**result, "message": SLURM_GUIDANCE}
             emit_result(args, result if args.task_action else {**result, **services.hosts.recovery(result)})
             return 0 if result["ok"] else 1
         elif args.server_command == "diagnose":

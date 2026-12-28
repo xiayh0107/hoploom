@@ -17,18 +17,6 @@ export function FirstHost({onImport, onAdd}: {onImport: () => void; onAdd: () =>
   </EmptyState>;
 }
 
-export function checkGuidance(code?: string | null) {
-  switch (code) {
-    case 'host-key-untrusted': return 'Stop and verify the host key fingerprint with the administrator over a trusted channel. Update known_hosts only after verification. Never bypass the check.';
-    case 'authentication-failed': return 'Check the user and credential in Edit. Verify the saved identity under Credentials before another login.';
-    case 'dns-failed': return 'Verify the hostname, VPN and DNS settings on the connecting device.';
-    case 'timeout': case 'connection-refused': case 'network-unreachable':
-      return 'Check the route, VPN and SSH port. Verify each jump host before the destination.';
-    case 'ssh-not-found': return 'Run hoploom doctor on this device to review missing SSH tools.';
-    default: return 'Review the endpoint and jump hosts. Run a full diagnosis when authorized.';
-  }
-}
-
 function ImportSummary({result, onClose}: {result: ImportResult; onClose: () => void}) {
   const available = [...result.added, ...result.updated, ...result.unchanged];
   const [alias, setAlias] = useState(available[0] ?? '');

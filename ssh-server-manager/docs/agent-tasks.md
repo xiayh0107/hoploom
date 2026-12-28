@@ -164,6 +164,7 @@ hoploom skill resolve direct --task-json
 | Error code | Next step | Operator action |
 | --- | --- | --- |
 | `authentication-failed` | `review-credential` | Confirm account and identity. Ask the owner to correct the saved credential locally. |
+| `slurm-job-required` | `check-slurm-allocation` | Confirm the node belongs to an active Slurm job or ask the user to select a login node. |
 | `dns-failed` | `check-dns` | Check hostname, VPN and resolver from the connecting device. |
 | `timeout` | `check-route` | Check the network and each jump for a read-only check. |
 | `host-key-untrusted` | `verify-fingerprint` | Stop and verify the fingerprint through an independent trusted channel. |

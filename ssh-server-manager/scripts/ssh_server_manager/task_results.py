@@ -7,6 +7,7 @@ from __future__ import annotations
 from typing import Any
 
 from .db import ConflictError, NotFoundError
+from .host_metadata import SLURM_JOB_REQUIRED
 from .operations import OperationError
 from .validation import ALIAS_RE, ValidationError
 from .vault import VaultError
@@ -25,6 +26,7 @@ _ALIASES = {
     "executor_unavailable": "executor-unavailable", "cancelled": "canceled",
 }
 _STEPS = {
+    SLURM_JOB_REQUIRED: "check-slurm-allocation",
     "authentication-failed": "review-credential", "dns-failed": "check-dns",
     "timeout": "check-route", "connection-refused": "check-route",
     "network-unreachable": "check-route", "unreachable": "check-route",

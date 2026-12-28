@@ -169,7 +169,10 @@ test('real direct, multi-hop and external SSH checks, diagnosis and failure', as
   const batch = page.getByRole('dialog', {name: 'Batch check results', exact: true});
   await expect(batch).toContainText('direct');
   await expect(batch).toContainText('bad-auth');
-  await expect(batch).toContainText('Failed');
+  await expect(batch.getByText('bad-auth · Authentication failed')).toBeVisible();
+  await expect(batch.locator('.check-log pre')).toBeHidden();
+  await batch.getByText('View diagnostic log').click();
+  await expect(batch.locator('.check-log pre')).toContainText(/Permission denied/i);
   expect(errors).toEqual([]);
 });
 
@@ -188,7 +191,9 @@ test('real single and bulk host info collection backfills facts with partial fai
   await expect(results).toContainText('multi-hop');
   await expect(results).toContainText('external-route');
   await expect(results).toContainText('bad-auth');
-  await expect(results).toContainText('Failed');
+  await expect(results.getByText('bad-auth · Authentication failed')).toBeVisible();
+  await expect(results.getByText('View diagnostic log')).toBeVisible();
+  await expect(results.locator('.check-log pre')).toBeHidden();
   const hosts = await (await page.request.get(`${loopback.base_url}/api/v1/hosts`)).json();
   for (const alias of ['direct', 'multi-hop', 'external-route']) {
     const host = hosts.find((value: {alias: string}) => value.alias === alias);

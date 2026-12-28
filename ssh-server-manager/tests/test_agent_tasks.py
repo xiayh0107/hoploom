@@ -84,6 +84,7 @@ def isolated(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize(("code", "next_step", "retryable"), [
     ("authentication-failed", "review-credential", False),
+    ("slurm-job-required", "check-slurm-allocation", False),
     ("dns-failed", "check-dns", True),
     ("timeout", "check-route", True),
     ("host-key-untrusted", "verify-fingerprint", False),
@@ -100,6 +101,10 @@ def test_failed_checks_match_across_clients(isolated, monkeypatch, capsys, code,
         "target": ["direct"], "action": "server.test", "error_code": code.replace("_", "-"),
         "status": "failed", "next_step": next_step, "retryable": retryable,
     }
+    if code == "slurm-job-required":
+        assert "Slurm" in other["message"] and "fixture" not in other["message"]
+        assert cli.main(["server", "test", "direct"]) == 1
+        assert other["message"] in capsys.readouterr().out
 
 
 def test_ambiguous_effects_never_recommend_replay_or_leak_output(isolated, monkeypatch, capsys, tmp_path):

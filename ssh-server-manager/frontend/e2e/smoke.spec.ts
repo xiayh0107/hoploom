@@ -240,6 +240,16 @@ async function mockApi(page: Page, empty = false, unobserved = false, seedHosts 
       }
       if (current && method === 'GET' && parts[2] === 'route') return reply({alias: current.alias, blocked_by: null,
         hops: [...current.proxy_jumps.map(alias => ({alias, external: true})), {alias: current.alias, external: false}]});
+      if (current?.alias === 'compute-01' && method === 'POST' && parts[2] === 'test') {
+        Object.assign(current, {last_test_at: new Date().toISOString(), last_test_status: 'failed',
+          last_test_error_code: 'slurm-job-required', availability: 'failed'});
+        const message = [
+          '** WARNING: connection is not using a post-quantum key exchange algorithm.',
+          'Access denied: user fixture (uid=42) has no active jobs on this node.',
+          'Connection closed by UNKNOWN port 65535',
+        ].join('\n');
+        return reply({alias:current.alias, ok:false, error_code:'slurm-job-required', message, latency_ms:300});
+      }
       if (current?.id === hosts[1].id && method === 'POST' && parts[2] === 'test') {
         Object.assign(current, {last_test_at: new Date().toISOString(), last_test_status: 'failed',
           last_test_error_code: 'timeout', availability: 'unreachable'});
@@ -665,6 +675,31 @@ test(`heartbeat updates one row without reloading hosts or replaying controls at
   expect(writes.map(pathOf)).toEqual(['/api/v1/heartbeat/start', '/api/v1/heartbeat/stop']);
   expect(JSON.parse(writes[0].body!)).toEqual({identifiers: [hosts[1].id], interval: 10, timeout: 5});
   expect(state.requests.filter(request => pathOf(request) === '/api/v1/hosts')).toHaveLength(1);
+  assertClean(state);
+});
+
+test(`Slurm job restrictions show an expandable log and a local host choice at ${width}px`, async ({page}, info) => {
+  const state = await mockApi(page, false, false, [host('login-01','login'), host('compute-01','compute',['login-01'])]);
+  await page.setViewportSize({width, height: 820});
+  await page.goto('/assets/');
+  await page.getByRole('button', {name:'Run check compute-01'}).click();
+  const notice = page.locator('.hosts-page > .check-failure');
+  await expect(notice).toContainText('compute-01 · Slurm job required');
+  await expect(notice).toContainText('choose a login node');
+  await expect(page.getByText(/0 failing · 1 restricted/)).toBeVisible();
+  await expect(notice.locator('pre')).toBeHidden();
+  await expect(page.getByRole('combobox', {name:'Choose another host'})).toBeVisible();
+  await assertNoPageOverflow(page);
+  await page.screenshot({path:info.outputPath(`slurm-${width}.png`)});
+  await notice.getByText('View diagnostic log').press('Enter');
+  await expect(notice.locator('pre')).toBeVisible();
+  await expect(notice.locator('pre')).toContainText('Access denied: user fixture');
+  await assertNoPageOverflow(page);
+  await page.screenshot({path:info.outputPath(`slurm-details-${width}.png`)});
+  await page.getByRole('button',{name:'Hide details'}).click();
+  await expect(notice.locator('details')).toHaveCount(0);
+  await expect(notice).not.toContainText('fixture');
+  expect(state.requests.filter(request => request.method !== 'GET').map(pathOf)).toEqual(['/api/v1/hosts/compute/test']);
   assertClean(state);
 });
 

@@ -325,6 +325,12 @@ verified manual SSH login closes the outage and emits one recovery. A short
 interruption below the threshold produces neither event. A new threshold
 applies at the next check and leaves open outages intact.
 
+When a compute node explicitly denies login because the account has no
+active Slurm job, Hoploom records `slurm-job-required`. This response
+resets the network failure count and clears any active outage and queued
+offline notification. It preserves the last successful heartbeat and alert
+history. Monitoring continues on schedule without sending a recovery alert.
+
 Status returns `settings`, `offline_ids` and the latest 50 events in `recent`,
 newest first. An open outage records the last known condition. Check the
 observation time before acting on it. Stopping or restarting monitoring
@@ -386,7 +392,7 @@ Notes:
   host as usable.
 - `test` runs a real `ssh` handshake (`NumberOfPasswordPrompts=1`,
   StrictHostKeyChecking) and reports `latency_ms` plus one of:
-  `authentication-failed`, `host-key-untrusted`, `timeout`,
+  `authentication-failed`, `host-key-untrusted`, `slurm-job-required`, `timeout`,
   `connection-refused`, `dns-failed`, `network-unreachable`,
   `ssh-not-found`, `ssh-failed`. Exit code `1` on failure. Failed checks
   replace the latest test result while retaining `last_success_at` and the
@@ -395,6 +401,9 @@ Notes:
   (`verified`, `unknown`, `changed`, or `revoked`). The local DNS result is
   not a guaranteed peer IP through ProxyJump, and saved fingerprints do not
   replace OpenSSH host-key verification.
+  For `slurm-job-required`, check the allocation or choose a login node.
+  `server test --json` includes the redacted SSH diagnostic in `message`.
+  Repeated warning lines appear once.
   `test` never collects OS or hardware facts; use `diagnose` when those are
   needed. For an explicitly requested fleet backfill in the UI, select the
   hosts and choose **Collect host info** (1-64 hosts, concurrency 1-4).

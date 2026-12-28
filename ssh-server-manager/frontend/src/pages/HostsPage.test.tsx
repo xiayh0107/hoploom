@@ -378,3 +378,76 @@ it('renders bound service plugins from local workspace without invoking SSH unti
   expect(await within(dialog).findByText('GPUs')).toBeVisible();
   expect(mocked).toHaveBeenCalledWith('/hosts/host-a/plugins/official.service-gpu/invoke',expect.objectContaining({method:'POST'}));
 });
+
+const denied = {
+  alias: 'alpha', ok: false, error_code: 'slurm-job-required',
+  message: '** WARNING: connection advisory\nAccess denied: user fixture (uid=42) has no active jobs on this node.',
+};
+const restrictedHost = host({
+  availability: 'failed', last_test_status: 'failed', last_test_error_code: denied.error_code,
+  last_test_at: new Date().toISOString(),
+});
+
+it('separates Slurm access restrictions from failing hosts and filters by policy', () => {
+  render(<HostsPage hosts={[restrictedHost, host({id:'host-b', alias:'beta', availability:'unreachable'})]}
+    credentials={[]} runtime={runtime} hash="#/hosts" onRefresh={vi.fn()} onCreateCredential={vi.fn()}/>);
+  expect(screen.getByText(/1 failing · 1 restricted/)).toBeVisible();
+  expect(screen.getByText('Slurm job required', {selector: '.status-text'})).toHaveClass('warning');
+  fireEvent.change(screen.getByLabelText('Filter by status'), {target:{value:'restricted'}});
+  expect(screen.getByRole('button',{name:'alpha'})).toBeVisible();
+  expect(screen.queryByRole('button',{name:'beta'})).toBeNull();
+  expect(mocked).not.toHaveBeenCalled();
+});
+
+it('collapses SSH diagnostics, respects Hide details and keeps host selection local', async () => {
+  mocked.mockResolvedValue(denied);
+  render(<HostsPage hosts={[host(), host({id:'host-b',alias:'beta'})]} credentials={[]} runtime={runtime}
+    hash="#/hosts" onRefresh={vi.fn()} onCreateCredential={vi.fn()}/>);
+  fireEvent.click(screen.getByRole('button',{name:'Run check alpha'}));
+  const summary = await screen.findByText('alpha · Slurm job required');
+  expect(summary.closest('.notice')).toHaveClass('warning');
+  expect(screen.getByText(/Request a Slurm allocation/)).toBeVisible();
+  const log = screen.getByText(/Access denied: user fixture/);
+  expect(log).not.toBeVisible();
+  const toggle = screen.getByText('View diagnostic log');
+  await userEvent.click(toggle);
+  expect(log).toBeVisible();
+  expect(log.textContent).toBe(denied.message);
+  fireEvent.click(screen.getByRole('button',{name:'Hide details'}));
+  expect(screen.queryByText(/Access denied: user fixture/)).toBeNull();
+  expect(screen.queryByText('View diagnostic log')).toBeNull();
+  expect(screen.getByText(/Request a Slurm allocation/)).toBeVisible();
+  fireEvent.change(screen.getByLabelText('Choose another host'), {target:{value:'host-b'}});
+  expect(location.hash).toBe('#/hosts/beta');
+  expect(mocked.mock.calls.filter(([,opts])=>opts?.method==='POST')).toHaveLength(1);
+});
+
+it('clears an obsolete restriction after a successful heartbeat', async () => {
+  mocked.mockResolvedValue(denied);
+  const page = (current: typeof restrictedHost) => <HostsPage hosts={[current]} credentials={[]} runtime={runtime}
+    hash="#/hosts" onRefresh={vi.fn()} onCreateCredential={vi.fn()}/>;
+  const {rerender} = render(page(host()));
+  fireEvent.click(screen.getByRole('button',{name:'Run check alpha'}));
+  await screen.findByText('alpha · Slurm job required');
+  rerender(page(restrictedHost));
+  expect(screen.getByText('alpha · Slurm job required')).toBeVisible();
+  rerender(page(host({availability:'online',last_test_status:'ok',last_test_at:new Date().toISOString()})));
+  expect(screen.queryByText('alpha · Slurm job required')).toBeNull();
+  expect(screen.queryByText('View diagnostic log')).toBeNull();
+  expect(mocked).toHaveBeenCalledTimes(1);
+});
+
+it.each(['diagnose', 'batch'])('keeps logs closed in %s failure results', async mode => {
+  localStorage.setItem('ssm.host-pins',JSON.stringify(['diagnose']));
+  mocked.mockResolvedValue(mode === 'diagnose' ? {alias:'alpha', checks:[
+    {...denied, label:'SSH handshake', status:'failed', id:'ssh'},
+  ]} : {results:[denied]});
+  render(<HostsPage hosts={[host()]} credentials={[]} runtime={runtime}
+    hash="#/hosts" onRefresh={vi.fn()} onCreateCredential={vi.fn()}/>);
+  if (mode === 'batch') fireEvent.click(screen.getByRole('checkbox',{name:'Select alpha'}));
+  fireEvent.click(screen.getByRole('button',{name:mode === 'diagnose' ? 'Run full diagnosis alpha' : 'Run checks'}));
+  const modal = await screen.findByRole('dialog');
+  expect(within(modal).getByText(/Request a Slurm allocation/)).toBeVisible();
+  expect(within(modal).getByText(/Access denied: user fixture/)).not.toBeVisible();
+  expect(within(modal).getByText('View diagnostic log')).toBeVisible();
+});

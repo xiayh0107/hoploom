@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import subprocess
 import sys
 import threading
 
@@ -39,6 +40,15 @@ def test_hostile_output_is_bounded_and_cannot_be_reported_as_success(pipe, execu
 def test_timeout_applies_when_child_never_reads_input(executor):
     result = executor.start(command("import time;time.sleep(60)", input=b"x" * (1024 * 1024), timeout=0.05)).wait(5)
     assert result.reason == "timeout"
+
+
+def test_capture_timeout_preserves_only_partial_stderr(executor, monkeypatch):
+    monkeypatch.setenv("HOPLOOM_EXECUTOR", executor.name)
+    code = "import sys,time;print('out',flush=True);sys.stderr.write('denied');sys.stderr.flush();time.sleep(60)"
+    with pytest.raises(subprocess.TimeoutExpired) as error:
+        capture_command([sys.executable, "-c", code], env=dict(os.environ), timeout=1.5)
+    assert error.value.stderr == b"denied"
+    assert error.value.stdout is None
 
 
 def test_cancel_notifies_completion_and_preserves_an_unrelated_operation(executor):

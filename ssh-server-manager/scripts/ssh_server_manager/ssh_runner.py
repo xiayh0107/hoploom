@@ -19,7 +19,7 @@ from typing import Any, Callable, Sequence
 
 from .askpass import HOST_KEY_CONFIRM_ENV
 from .db import Database, DatabaseError, NotFoundError, utc_now
-from .host_metadata import sanitize_facts, sanitize_text
+from .host_metadata import SLURM_JOB_REQUIRED, sanitize_facts, sanitize_text
 from .paths import plugin_stage_dir, remove_tree_best_effort, runtime_dir
 from .process_args import literal_config_args
 from .probe_metadata import collect_probe_metadata, connection_diagnostics
@@ -117,11 +117,35 @@ def apply_file_metadata(entries: Sequence[dict[str, Any]], metadata: dict[str, A
     return merged
 
 
-def redact(text: str) -> str:
+def _redact_prompts(text: str) -> str:
     result = text
     for pattern, replacement in PROMPT_REDACTIONS:
         result = pattern.sub(replacement, result)
-    return result[:4000]
+    return result
+
+
+def redact(text: str) -> str:
+    return _redact_prompts(text)[:4000]
+
+
+# pam_slurm_adopt and pam_slurm can precede a generic ProxyJump disconnect.
+# Neither a bare "Access denied" nor a job listing is evidence of this policy.
+_SLURM_DENIAL = re.compile(
+    r"access denied(?: by pam_slurm(?:_adopt)?)?\s*:\s*"
+    r"(?:(?:user\s+\S+(?:\s+\(uid\s*=\s*\d+\))?\s+has|you\s+have)\s+)?"
+    r"no active jobs? on this node\b", re.IGNORECASE,
+)
+
+
+def _check_message(diagnostics: str) -> str:
+    """Keep line breaks, but never pass terminal controls or verbose SSH records to the UI."""
+    # A jump and the target can issue the same OpenSSH advisory, sometimes
+    # with no newline between its URL and the next message.
+    diagnostics = re.sub(r"(openssh\.com/pq\.html)(?=\*\*|Access denied)", r"\1\n", diagnostics)
+    lines = (sanitize_text(line.replace("\t", " "), limit=4000) for line in diagnostics.splitlines())
+    # Redact first so removing a repeated prompt cannot orphan its value.
+    safe = _redact_prompts("\n".join(line for line in lines if line))
+    return "\n".join(dict.fromkeys(safe.splitlines()))[:4000] or "SSH returned no diagnostics"
 
 
 def classify_error(stderr: str, returncode: int) -> str:
@@ -129,6 +153,8 @@ def classify_error(stderr: str, returncode: int) -> str:
     if any(message in lowered for message in ("host key verification failed", "no host key is known",
                                                "remote host identification has changed")):
         return "host-key-untrusted"
+    if _SLURM_DENIAL.search(stderr):
+        return SLURM_JOB_REQUIRED
     if any(message in lowered for message in ("permission denied", "authentication failed",
                                                "too many authentication failures", "maximum authentication attempts")):
         return "authentication-failed"
@@ -157,11 +183,17 @@ def _connect_error(reason: str) -> str:
     return "network-unreachable"
 
 
-def _check_error(stderr: str, returncode: int) -> str:
-    """Use the SSH client's connection stage without exposing debug records."""
-    code = classify_error(connection_diagnostics(stderr), returncode)
+def _check_failure(stderr: str | bytes | None, returncode: int | None) -> tuple[str, str]:
+    """Classify one check. A timeout may still have a definitive SSH refusal."""
+    if isinstance(stderr, bytes):
+        stderr = stderr.decode("utf-8", "replace")
+    stderr = stderr or ""
+    diagnostics = connection_diagnostics(stderr)
+    code = classify_error(diagnostics, 255 if returncode is None else returncode)
+    if returncode is None and code not in {SLURM_JOB_REQUIRED, "host-key-untrusted", "authentication-failed"}:
+        return "timeout", diagnostics
     if code != "ssh-failed":
-        return code
+        return code, diagnostics
     # Some Windows clients omit the final connect diagnostic. An earlier
     # failed address does not count if a later address connected.
     for line in reversed(stderr.casefold().splitlines()):
@@ -169,8 +201,8 @@ def _check_error(stderr: str, returncode: int) -> str:
             break
         failure = re.fullmatch(r"debug1: connect to address \S+ port \d+: (.*)", line)
         if failure:
-            return _connect_error(failure[1])
-    return code
+            return _connect_error(failure[1]), diagnostics
+    return code, diagnostics
 
 
 # (os-release ID prefix, family, conventional package manager). Prefix matching
@@ -1767,11 +1799,11 @@ class SSHRunner:
         try:
             result = capture_command(command, env=environment, timeout=timeout, cancel=cancel,
                                      stdout_limit=16384, stderr_limit=65536)
-        except subprocess.TimeoutExpired:
-            return "timeout"
+        except subprocess.TimeoutExpired as exc:
+            return _check_failure(exc.stderr, None)[0]
         except OSError:
             return "ssh-not-found"
-        return _check_error(result.stderr, result.returncode) if result.returncode else None
+        return _check_failure(result.stderr, result.returncode)[0] if result.returncode else None
 
     def test(self, identifier: str, *, timeout: int = 8) -> dict[str, Any]:
         server = self.database.get_server(identifier)
@@ -1795,16 +1827,19 @@ class SSHRunner:
             latency = round((time.monotonic() - start) * 1000)
             stderr = result.stderr
             success = result.returncode == 0
-            diagnostics = connection_diagnostics(result.stderr)
-            error_code = None if success else _check_error(stderr, result.returncode)
-            message = "connection succeeded" if success else redact(diagnostics or "SSH returned no diagnostics")
-        except subprocess.TimeoutExpired:
+            if success:
+                error_code, message = None, "connection succeeded"
+            else:
+                error_code, diagnostics = _check_failure(stderr, result.returncode)
+                message = _check_message(diagnostics)
+        except subprocess.TimeoutExpired as exc:
             latency = round((time.monotonic() - start) * 1000)
-            success, error_code, message = False, "timeout", f"connection exceeded {timeout + 5} seconds"
+            success = False
+            error_code, diagnostics = _check_failure(exc.stderr, None)
+            message = _check_message(diagnostics) if diagnostics else f"connection exceeded {timeout + 5} seconds"
         except OSError as exc:
             latency = round((time.monotonic() - start) * 1000)
-            success, error_code, message = False, "ssh-not-found", str(exc)
-        message = sanitize_text(redact(message), limit=4000)
+            success, error_code, message = False, "ssh-not-found", sanitize_text(redact(str(exc)), limit=4000)
         self.database.record_test(
             server["id"],
             status="ok" if success else "failed",
@@ -1847,7 +1882,7 @@ class SSHRunner:
 
     def _collect_host_facts(self, server: dict[str, Any], *, timeout: int) -> dict[str, Any]:
         result = self._probe_remote_identity(server, timeout=timeout)
-        result["message"] = sanitize_text(redact(result["message"]), limit=4000)
+        result["message"] = _check_message(connection_diagnostics(result["message"]))
         if result["ok"] and result.get("details"):
             facts = sanitize_facts(result["details"])
             result["details"] = facts
@@ -1892,13 +1927,13 @@ class SSHRunner:
             }
 
         latency = round((time.monotonic() - start) * 1000)
-        diagnostics = redact(result.stderr.strip())
+        diagnostics = connection_diagnostics(result.stderr)
         if result.returncode != 0:
             return {
                 "ok": False,
                 "latency_ms": latency,
                 "error_code": classify_error(result.stderr, result.returncode),
-                "message": diagnostics or f"SFTP exited with status {result.returncode}",
+                "message": _check_message(diagnostics or f"SFTP exited with status {result.returncode}"),
             }
         try:
             current_directory, _entries, _unparsed = self._parse_directory_listing(result.stdout)
@@ -1914,7 +1949,7 @@ class SSHRunner:
                 "ok": False,
                 "latency_ms": latency,
                 "error_code": "sftp-failed",
-                "message": diagnostics or "SFTP home directory probe failed",
+                "message": _check_message(diagnostics or "SFTP home directory probe failed"),
             }
         return {
             "ok": True,

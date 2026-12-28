@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- SSH checks show a short explanation and next steps. Expand **View diagnostic
+  log** for the redacted output with duplicate warning lines removed.
+- **Hosts** marks compute nodes that require an active Slurm job separately.
+  A `slurm-job-required` response clears the network failure count and any
+  open outage without reporting a successful login or sending a recovery alert.
+
 ## 0.13.1 — 2026-12-28
 
 **Upgrade all clients sharing an inventory together.** Opening the
