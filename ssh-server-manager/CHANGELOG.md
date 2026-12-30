@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.14.0 — 2026-12-30
+
 ### Review remote results
 
 - **Files** can open the previous or next regular file in the current filtered
