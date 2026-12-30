@@ -14,6 +14,15 @@
 - Preview R, R Markdown and Quarto source without running code. The same
   bounded previews are available through `hoploom preview` and the local API.
 
+### Prepare a desktop release
+
+- Added a local Apple Silicon build for macOS 14 or later. It opens the
+  packaged UI in system WebKit and starts its own version-matched backend.
+  Closing the window leaves a separate browser UI running.
+- Added verification for relocation, a failed launch, an authenticated Hosts
+  view, the signed resources and child shutdown. This is an ad-hoc signed
+  development preview. Public desktop installers are still pending.
+
 ## 0.13.2 — 2026-12-28
 
 ### SSH diagnostics and Slurm access

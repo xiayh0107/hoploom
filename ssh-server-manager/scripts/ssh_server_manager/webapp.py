@@ -59,17 +59,19 @@ class WebState:
         launch_token: str,
         origin: str,
         launch_url_file: Path | None = None,
+        desktop: bool = False,
     ) -> None:
         self.database = database
         self.launch_token = launch_token
         self.launch_token_used = False
         self.launch_url_file = launch_url_file
         self.origin = origin
+        self.desktop = desktop
         self.sessions: dict[str, BrowserSession] = {}
         self.operations: OperationScheduler | None = None
         self.transfers = TransferGate()
         self.progress = ProgressBoard()
-        self.auth = RevealAuth(database, rp_id="localhost", origin=origin)
+        self.auth = RevealAuth(database, rp_id=None if desktop else "localhost", origin=origin)
         # Two private locations decide whether host actions can work at all: the
         # host database (every action records its result) and the managed SSH
         # config. Probe both once at startup instead of failing per request.
@@ -135,7 +137,10 @@ def open_error_log():
         return sys.stderr
 
 
-def create_app(database: Database, *, launch_token: str, port: int, launch_url_file: Path | None = None):
+def create_app(
+    database: Database, *, launch_token: str, port: int,
+    launch_url_file: Path | None = None, desktop: bool = False,
+):
     try:
         from fastapi import (
             Body,
@@ -158,8 +163,9 @@ def create_app(database: Database, *, launch_token: str, port: int, launch_url_f
         database, runner_factory=lambda: SSHRunner(database),
         vault_factory=lambda: get_vault(), config_renderer=render_config,
     )
-    origin = f"http://localhost:{port}"
-    state = WebState(database, launch_token=launch_token, origin=origin, launch_url_file=launch_url_file)
+    authority = f"127.0.0.1:{port}" if desktop else f"localhost:{port}"
+    state = WebState(database, launch_token=launch_token, origin=f"http://{authority}",
+                     launch_url_file=launch_url_file, desktop=desktop)
     state.operations = services.operations
     @asynccontextmanager
     async def lifespan(_app):
@@ -192,7 +198,7 @@ def create_app(database: Database, *, launch_token: str, port: int, launch_url_f
     @app.middleware("http")
     async def security_middleware(request: Request, call_next):
         host = request.headers.get("host", "").split(":", 1)[0].strip("[]").casefold()
-        if host not in {"localhost", "127.0.0.1", "::1"}:
+        if host not in {"localhost", "127.0.0.1", "::1"} or (desktop and request.headers.get("host") != authority):
             return JSONResponse(
                 {"ok": False, "error": "InvalidHost", "message": "invalid host"}
                 if request.url.path.startswith("/api/v1/") else {"error": "invalid host"},
@@ -320,8 +326,11 @@ def create_app(database: Database, *, launch_token: str, port: int, launch_url_f
         session = state.sessions.get(identifier or "")
         new_identifier = None
         if not session:
-            if state.launch_token_used or not token or not secrets.compare_digest(token, state.launch_token):
-                raise HTTPException(status_code=401, detail="use the one-time URL opened by hoploom ui")
+            if desktop:
+                token = request.headers.get("x-hoploom-launch")
+            if state.launch_token_used or not token or not token.isascii() or not secrets.compare_digest(token, state.launch_token):
+                detail = "reopen the desktop window" if desktop else "use the one-time URL opened by hoploom ui"
+                raise HTTPException(status_code=401, detail=detail)
             state.launch_token_used = True
             state.consume_launch_url_file()
             new_identifier, session = state.create_session()

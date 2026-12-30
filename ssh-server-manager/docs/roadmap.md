@@ -4,8 +4,9 @@ Priorities informed by a July 2026 survey of the SSH-manager landscape
 (Termius, XPipe, Tabby, sshs/wishlist, CtrlOps, Termix and the MCP-SSH
 ecosystem). Ordered by expected impact.
 
-The shipped-feature history is recorded below. The next optimization plan is
-in [optimization-roadmap.zh-CN.md](optimization-roadmap.zh-CN.md).
+The [0.14 plan](roadmap-0.14.zh-CN.md) covers consecutive result previews and
+the [macOS desktop build](../../desktop/README.md). The [prior plan](optimization-roadmap.zh-CN.md)
+tracks the remaining human acceptance checks.
 
 1. ~~**Published packages** — PyPI release~~ **Done (0.2.0):**
    `pipx install hoploom` is live on PyPI, and the
@@ -65,11 +66,7 @@ in [optimization-roadmap.zh-CN.md](optimization-roadmap.zh-CN.md).
     host's location from a local range file (`SSM_GEOIP_CSV`) or a local
     `.mmdb` when the optional `geoip2` package is installed — no web service, and
     never a lookup on a read path. A manual override is kept unless
-    `--overwrite`. **Desktop shell: not planned.** The six-page Web UI already
-    runs on loopback and can be wrapped by any browser or launcher, so a bundled
-    Electron/Tauri shell would add a second toolchain and a second update path to
-    reach the same page. That stays a non-goal, recorded here so the item is
-    closed rather than forever pending.
+    `--overwrite`.
 
 ## Decisions (owner, 2026-10-21)
 
@@ -89,9 +86,10 @@ otherwise and they are now in scope.
 - **winget — not planned.** winget installs a Windows installer, not a Python
   package; a manifest would promise an install path nothing in this repo builds.
   The supported Windows install is `install.ps1` or `pipx`.
-- **A bundled desktop shell — not planned.** The six-page UI already runs on
-  loopback and any browser can wrap it; a second toolchain would exist only to
-  reach the same page. (Electron remains a non-goal.)
+- **Desktop packaging was deferred in October.** On 2026-12-30 the project
+  reopened this work for a local macOS preview using system WebKit, the existing
+  frontend and a version-matched backend. Electron remains out of scope.
+  Public desktop distribution still requires signing and clean-machine tests.
 
 ## After 0.10
 

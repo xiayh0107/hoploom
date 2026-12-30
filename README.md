@@ -394,6 +394,9 @@ R, R Markdown and Quarto source without running it.
 hoploom preview gpu01:/remote/result.csv --plugin official.preview-text --json
 ```
 
+See the [0.14 plan](ssh-server-manager/docs/roadmap-0.14.zh-CN.md) and the
+[macOS desktop preview](desktop/README.md) for local build and verification steps.
+
 Resolve remembered working directories before searching blindly:
 
 ```bash

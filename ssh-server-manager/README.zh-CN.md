@@ -166,6 +166,7 @@ macOS 使用 LaunchAgent，Linux 使用 systemd 用户服务，未运行 systemd
 - **托管配置渲染** —— 原子写入、仅本用户可读的 `~/.ssh/ssh-server-manager.conf`；原配置始终最后加载，不影响既有默认值。
 - **连接测试** —— `server test` 报告延迟和分类错误码（认证失败 / 主机密钥不受信 / 超时 / DNS 失败等），并记录历史。
 - **远程执行** —— `hoploom exec 别名 -- 命令 参数`；`--shell` 跑管道和复合命令，`--stdin`/`--stdin-binary` 流式传输文件，`--reuse N` 复用连接（macOS/Linux），`--json` 输出机器可读结果。
+- **连续查看结果** —— 在 Files 打开 CSV 或 TSV，可在表格和源码间切换，按列排序或筛选样本。上一份、下一份按当前列表顺序加载，R、R Markdown 和 Quarto 文件只显示源码。详见 [0.14 优化路线](docs/roadmap-0.14.zh-CN.md)。
 - **本地 Web UI** —— 可新建、重命名、删除标签，搜索并批量分配主机，也可按项目/场景筛选；Hosts、Files、Tags、Skills、Credentials 与主机详情均使用真实 API，支持系统、亮色、暗色、高对比主题和可选强调色。连接检查与系统诊断分开操作，展示历史观察及最后成功时间；Files 支持标签页、常用目录、服务端过滤、明确覆盖和容量限制；私钥可显式检查与验证，凭据可独立测试、预览引用并明确解绑删除。查看秘密前需通行密钥或主密码重新认证，15 秒后自动清除；后台运行的界面可用 `hoploom ui --status` / `--stop` 查看和关闭，无需手工记 PID。
 - **端口转发** —— 每台主机保存一条转发（`hoploom tunnel add db1-local --server db1 --local 15432:localhost:5432`），以脱离终端的 `ssh -N` 打开（`tunnel open`），并支持 `status` 与 `close`。默认只绑定 `127.0.0.1`，`status` 依据真实进程判断转发是否存活。
 - **审计日志** —— 本地只追加、权限 600 的记录，覆盖远程命令与秘密查看（`hoploom audit list --json`）。5 MiB 自动轮转，掩码命令行里的凭据形状参数，从不保存秘密值本身。

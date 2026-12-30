@@ -126,6 +126,10 @@ SECTIONS: list[tuple[str, list[Page]]] = [
                  "Common questions about scope, safety, and behaviour."),
             Page(PKG / "docs/roadmap.md", "roadmap", "Roadmap",
                  "What is shipped and what is being considered next."),
+            Page(PKG / "docs/roadmap-0.14.zh-CN.md", "roadmap-0-14", "0.14 优化路线",
+                 "远程结果预览、连续核对与桌面版发布准备。"),
+            Page(REPO / "desktop/README.md", "desktop-preview", "Desktop preview",
+                 "Build and verify a local Apple Silicon preview."),
             Page(PKG / "docs/ui-ux-research.md", "ui-ux-research", "UI/UX research",
                  "The evidence behind the host and tag interaction model."),
             Page(PKG / "docs/validation.md", "validation", "Validation",
@@ -166,7 +170,7 @@ def rewrite_links(body: str, source: Path) -> str:
 
         path, _, anchor = target.partition("#")
         anchor = f"#{anchor}" if anchor else ""
-        if not path.endswith((".md", ".py", ".json", ".ts", ".yml")):
+        if not path.endswith((".md", ".py", ".json", ".ts", ".yml", ".txt")):
             return match.group(0)
 
         resolved = (source.parent / path).resolve()

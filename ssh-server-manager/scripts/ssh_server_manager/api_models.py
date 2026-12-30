@@ -863,7 +863,7 @@ class RuntimeVault(BaseModel):
 class RuntimeInfo(BaseModel):
     api_version: Literal["1"] = "1"
     version: str
-    shell: Literal["web"] = "web"
+    shell: Literal["web", "desktop"] = "web"
     ui: Literal["modern"] = "modern"
     csrf: str
     capabilities: Capabilities

@@ -6947,8 +6947,11 @@
             "$ref": "#/components/schemas/RuntimeSession"
           },
           "shell": {
-            "const": "web",
             "default": "web",
+            "enum": [
+              "web",
+              "desktop"
+            ],
             "title": "Shell",
             "type": "string"
           },

@@ -3,8 +3,8 @@
 CLI and HTTP use the same application services over SQLite, OpenSSH and the OS
 credential vault. The React + TypeScript + Vite frontend replaces the former
 browser UI and uses `/api/v1` throughout. Its packaged build is served locally;
-Node.js is a development dependency. Desktop presentation remains optional
-future work: `hoploom app` and `ui-next` are not shipped.
+Node.js is a development dependency. The [Apple Silicon preview](../../desktop/README.md)
+uses the same frontend assets and installed backend wheel in its own window.
 
 ## Boundaries
 
@@ -52,8 +52,8 @@ printed. Access logging remains disabled. On macOS and Linux a fixed `--port`
 can be reused immediately after `--stop`.
 
 `LocalRuntime.start()` starts the backend on a worker thread and returns after
-Uvicorn startup. A future native shell can use its private `launch_url` while
-keeping its GUI event loop on the main thread. `stop()` or context-manager exit
+Uvicorn startup. Its private `launch_url` is for browser sessions.
+`stop()` or context-manager exit
 joins the worker and cleans the runtime record and socket. Startup errors and
 timeouts also clean resources. Browser mode serves in the foreground and opens
 the browser after readiness. The loopback socket remains bound between port
@@ -94,14 +94,22 @@ returns 503 with `Retry-After` for `busy` or `executor_unavailable`, 504 for an
 operation deadline, and a structured failure for other execution errors. No
 failure automatically changes executors or replays a write.
 
-All endpoints require the existing browser session established by consuming the
-single-use launch URL. Read `/api/v1/runtime` first for the session CSRF token,
+The browser exchanges a single-use launch URL for a session. The macOS preview
+starts a separate child on its own IPv4 loopback port. It passes a one-time
+proof through a private pipe and then in the initial request header. The server
+accepts only its exact Host and local origin and rejects URL-based launch.
+The child exits on pipe EOF and leaves the browser runtime record alone.
+
+Both clients need an authenticated session for API requests. Read `/api/v1/runtime` first for the session CSRF token,
 version, shell, authentication metadata and capabilities. `ui` is `modern`;
 `session.expires_at` is the actual UTC expiration and `server_time` supports a
 clock-correct countdown. `vault.name` and `vault.status` describe the last
 explicitly observed backend; initially the name can be null and status is
 `unknown`. Reading runtime never opens or health-checks the vault. Capabilities
-describe implemented operations; native-window/dialog capabilities are false.
+describe implemented operations. Browser mode returns `shell=web`. The preview
+returns `shell=desktop` and `native_window=true`. The key picker remains the Web
+picker (`native_dialogs=false`). Passkeys require the browser's localhost origin.
+Master-password checks still apply in the preview.
 
 | Resource | Routes and operations |
 |---|---|

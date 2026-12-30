@@ -96,3 +96,41 @@ def test_host_actions_require_valid_csrf_and_origin(secured_app, method, path, p
         assert database.get_server("demo")["notes"] == ""
         assert len(database.list_servers()) == 1
         assert database.list_server_paths("demo") == []
+
+def test_web_cannot_exchange_desktop_header(secured_app):
+    app, _ = secured_app
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert client.get("/", headers={"X-Hoploom-Launch": app.state.web.launch_token}).status_code == 401
+
+
+def test_desktop_launch_is_header_only_exact_origin_and_single_use(secured_app):
+    import secrets
+
+    _, db = secured_app
+    key = secrets.token_hex(32)
+    app = create_app(db, launch_token=key, port=8765, desktop=True)
+    origin = "http://127.0.0.1:8765"
+    with TestClient(app, base_url=origin) as client:
+        assert client.get("/").status_code == 401
+        assert client.get("/", params={"token": key}).status_code == 401
+        headers = {"X-Hoploom-Launch": key}
+        assert client.get("/", headers={**headers, "Host": "localhost:8765"}).status_code == 400
+        assert client.get("/", headers={**headers, "Host": "127.0.0.1:8766"}).status_code == 400
+        assert client.get("/", headers={**headers, "Origin": ORIGIN}).status_code == 403
+        assert client.get("/api/v1/runtime").status_code == 401
+        response = client.get("/", headers=headers)
+        assert response.status_code == 200 and key not in response.text
+        assert "httponly" in response.headers["set-cookie"].lower()
+        assert "samesite=strict" in response.headers["set-cookie"].lower()
+        runtime = client.get("/api/v1/runtime").json()
+        assert runtime["shell"] == "desktop" and runtime["capabilities"]["native_window"]
+        assert not runtime["auth"]["webauthn_available"]
+        path = "/api/v1/auth/passkey/register/options"
+        assert client.post(path).status_code == 403
+        csrf = {"X-CSRF-Token": runtime["csrf"], "Origin": origin}
+        denied = client.post(path, headers=csrf)
+        assert denied.status_code == 400 and "Passkeys unavailable" in denied.json()["message"]
+        assert client.get("/api/v1/hosts", headers={"Origin": ORIGIN}).status_code == 403
+        assert client.get("/api/v1/hosts", headers={"Origin": origin}).status_code == 200
+        client.cookies.clear()
+        assert client.get("/", headers=headers).status_code == 401

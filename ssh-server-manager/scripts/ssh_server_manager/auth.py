@@ -29,7 +29,7 @@ class PendingCeremony:
 
 
 class RevealAuth:
-    def __init__(self, database: Database, *, rp_id: str = "localhost", origin: str) -> None:
+    def __init__(self, database: Database, *, rp_id: str | None = "localhost", origin: str) -> None:
         self.database = database
         self.rp_id = rp_id
         self.origin = origin
@@ -39,7 +39,7 @@ class RevealAuth:
         return {
             "passkeys": len(self.database.list_webauthn_credentials()),
             "master_password_enrolled": bool(self.database.get_setting("master_password_hash")),
-            "webauthn_available": self._webauthn_available(),
+            "webauthn_available": self.rp_id is not None and self._webauthn_available(),
         }
 
     @staticmethod
@@ -59,6 +59,8 @@ class RevealAuth:
         return value
 
     def begin_registration(self, session_id: str) -> dict[str, Any]:
+        if self.rp_id is None:
+            raise AuthenticationError("Passkeys unavailable in this window. Use the local master password.")
         try:
             from webauthn import generate_registration_options, options_to_json
             from webauthn.helpers.structs import (
@@ -114,6 +116,8 @@ class RevealAuth:
         return {"ok": True, "credential_id": record["credential_id"]}
 
     def begin_authentication(self, session_id: str) -> dict[str, Any]:
+        if self.rp_id is None:
+            raise AuthenticationError("Passkeys unavailable in this window. Use the local master password.")
         try:
             from webauthn import generate_authentication_options, options_to_json
             from webauthn.helpers.structs import PublicKeyCredentialDescriptor, UserVerificationRequirement

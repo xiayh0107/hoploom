@@ -3663,9 +3663,9 @@ export interface components {
             /**
              * Shell
              * @default web
-             * @constant
+             * @enum {string}
              */
-            shell: "web";
+            shell: "web" | "desktop";
             /**
              * Ui
              * @default modern

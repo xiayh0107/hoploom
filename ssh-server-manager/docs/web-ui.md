@@ -500,8 +500,9 @@ to compact and mobile widths.
 
 See [the backend/API contract](backend.md) for route details and
 [the frontend build guide](../frontend/README.md) for source, generated types,
-reproducible assets and isolated verification. Local GeoIP automation and a
-native desktop shell remain optional future enhancements.
+reproducible assets and isolated verification. The [macOS desktop preview](../../desktop/README.md)
+hosts this same UI in a private WebKit window. The regular browser launcher
+continues to work independently.
 
 ## Redesign alignment (Paper "UI 重新设计", 2026-10)
 

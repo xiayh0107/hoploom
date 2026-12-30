@@ -1,6 +1,6 @@
 {
-  "_TaskStatus-ge9h7NAj.js": {
-    "file": "TaskStatus-ge9h7NAj.js",
+  "_TaskStatus-DWvuXu24.js": {
+    "file": "TaskStatus-DWvuXu24.js",
     "name": "TaskStatus",
     "imports": [
       "_ui-CqLW0L27.js",
@@ -12,7 +12,7 @@
     "name": "ui"
   },
   "index.html": {
-    "file": "index-Dzooh5xJ.js",
+    "file": "index-BHz-wIFG.js",
     "name": "index",
     "src": "index.html",
     "isEntry": true,
@@ -43,18 +43,18 @@
     ]
   },
   "src/pages/AuditPage.tsx": {
-    "file": "AuditPage-DTJLLtPP.js",
+    "file": "AuditPage-dMMLDS10.js",
     "name": "AuditPage",
     "src": "src/pages/AuditPage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "_ui-CqLW0L27.js",
       "index.html",
-      "_TaskStatus-ge9h7NAj.js"
+      "_TaskStatus-DWvuXu24.js"
     ]
   },
   "src/pages/CredentialsPage.tsx": {
-    "file": "CredentialsPage-BDPhR2pA.js",
+    "file": "CredentialsPage-t5KejpW0.js",
     "name": "CredentialsPage",
     "src": "src/pages/CredentialsPage.tsx",
     "isDynamicEntry": true,
@@ -64,7 +64,7 @@
     ]
   },
   "src/pages/FilesPage.tsx": {
-    "file": "FilesPage-BhAQZ0dq.js",
+    "file": "FilesPage-DxuCz9SD.js",
     "name": "FilesPage",
     "src": "src/pages/FilesPage.tsx",
     "isDynamicEntry": true,
@@ -80,14 +80,14 @@
     ]
   },
   "src/pages/HostsPage.tsx": {
-    "file": "HostsPage-AJP0Im5S.js",
+    "file": "HostsPage-DfIsTcZq.js",
     "name": "HostsPage",
     "src": "src/pages/HostsPage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "_ui-CqLW0L27.js",
       "index.html",
-      "_TaskStatus-ge9h7NAj.js",
+      "_TaskStatus-DWvuXu24.js",
       "src/pages/CredentialsPage.tsx"
     ],
     "dynamicImports": [
@@ -95,7 +95,7 @@
     ]
   },
   "src/pages/PluginsPage.tsx": {
-    "file": "PluginsPage-DQMWaYPG.js",
+    "file": "PluginsPage-DKivM3Ox.js",
     "name": "PluginsPage",
     "src": "src/pages/PluginsPage.tsx",
     "isDynamicEntry": true,
@@ -105,18 +105,18 @@
     ]
   },
   "src/pages/PortsPage.tsx": {
-    "file": "PortsPage-rCzkvWyC.js",
+    "file": "PortsPage-CFyB7Bxf.js",
     "name": "PortsPage",
     "src": "src/pages/PortsPage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "_ui-CqLW0L27.js",
       "index.html",
-      "_TaskStatus-ge9h7NAj.js"
+      "_TaskStatus-DWvuXu24.js"
     ]
   },
   "src/pages/SkillsPage.tsx": {
-    "file": "SkillsPage-E1HP1hEA.js",
+    "file": "SkillsPage-BcIDesow.js",
     "name": "SkillsPage",
     "src": "src/pages/SkillsPage.tsx",
     "isDynamicEntry": true,
@@ -126,7 +126,7 @@
     ]
   },
   "src/pages/TagsPage.tsx": {
-    "file": "TagsPage-B4HScFfr.js",
+    "file": "TagsPage-DibY1h-O.js",
     "name": "TagsPage",
     "src": "src/pages/TagsPage.tsx",
     "isDynamicEntry": true,

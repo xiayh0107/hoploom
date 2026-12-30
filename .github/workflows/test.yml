@@ -105,6 +105,11 @@ jobs:
       - run: npm run check-build --prefix ssh-server-manager/frontend
       - run: python -m pip install build
       - run: python -m build --outdir ssh-server-manager/dist ./ssh-server-manager
+      - name: Build and verify the Apple Silicon preview with the release wheel
+        if: matrix.python == '3.13' && runner.os == 'macOS' && runner.arch == 'ARM64'
+        run: |
+          python desktop/build.py ssh-server-manager/dist/*.whl --output "$RUNNER_TEMP/Hoploom.app"
+          python desktop/verify.py "$RUNNER_TEMP/Hoploom.app" --headless
       - name: Supply an isolated Linux Secret Service
         if: matrix.python == '3.13' && runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y dbus-x11 gnome-keyring openssh-client
