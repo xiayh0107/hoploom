@@ -416,6 +416,13 @@ an alternate operation (such as `tail` on `official.preview-text`) and
 `--max-bytes` bounds the read; on SFTP-only/jailed hosts, files exceeding the
 safe staging limit fail explicitly with `range_unsupported_on_sftp_only_host`.
 
+For `./scripts/hoploom preview lab:/work/results.tsv --plugin official.preview-text --json`,
+a slice starting at byte zero can contain a `code` block followed by a `table`.
+The first row supplies the headings. The table covers at most 200 data rows
+and 32 columns. Check both the table and the enclosing response for truncation.
+Keep the source if the header or row structure is unclear. R, R Markdown and
+Quarto previews return inert code.
+
 ## Plugins
 
 ```bash

@@ -13,6 +13,8 @@ Stage 2 (Plugin Transform) lives here:
 from __future__ import annotations
 
 import base64
+import csv
+import io
 import json
 import os
 import posixpath
@@ -47,6 +49,9 @@ MAX_SUBPROCESS_STDERR_BYTES = 64 * 1024
 
 _LANGUAGE_BY_EXT: dict[str, str] = {
     ".py": "python",
+    ".r": "r",
+    ".rmd": "rmarkdown",
+    ".qmd": "quarto",
     ".js": "javascript",
     ".jsx": "jsx",
     ".ts": "typescript",
@@ -482,6 +487,47 @@ def _infer_language(filename: str | None, fallback: str | None = None) -> str | 
     return _LANGUAGE_BY_EXT.get(ext)
 
 
+def _result_table(text: str, language: str, partial: bool) -> dict[str, Any] | None:
+    """Offer a small table alongside the source, never interpreting formulas."""
+    if "\ufffd" in text or "\0" in text:
+        return None
+    if partial:
+        # A slice can stop halfway through a field, including a quoted newline.
+        # Require the last physical line to end, then let strict CSV discard
+        # any final open quote. Never promote a partial record to a data row.
+        text = text[:max(text.rfind("\n"), text.rfind("\r")) + 1]
+    stream = io.StringIO(text.removeprefix("\ufeff"), newline="")
+    reader = csv.reader(stream, delimiter="," if language == "csv" else "\t", strict=True)
+    columns: list[str] = []
+    rows: list[list[str]] = []
+    try:
+        for record in reader:
+            if not record:
+                continue
+            if not columns:
+                if not 2 <= len(record) <= MAX_TABLE_COLUMNS or any(len(v) > 64 for v in record):
+                    return None
+                columns = [_clean_cell(v, 64) for v in record]
+                if not all(columns) or len(set(columns)) != len(columns):
+                    return None
+            elif len(rows) == 200:
+                partial = True
+                break
+            elif len(record) != len(columns) or any(len(v) > 512 for v in record):
+                return None
+            else:
+                rows.append([re.sub(r"[\r\n\t]+", " ", v) for v in record])
+    except csv.Error as exc:
+        if not partial or str(exc) != "unexpected end of data":
+            return None
+    if not rows:
+        return None
+    return {
+        "kind": "table", "title": language.upper(), "columns": columns,
+        "rows": rows, "total_rows": len(rows), "truncated": partial,
+    }
+
+
 def run_declarative_transform(
     operation: dict[str, Any],
     fetched: dict[str, Any],
@@ -662,11 +708,12 @@ def run_declarative_transform(
             summary = "Binary file"
         else:
             max_lines = int(transform.get("max_lines") or 1000)
-            lines = text.splitlines()
+            # Count physical lines without changing CSV delimiters or Unicode fields.
+            lines = io.StringIO(text, newline="").readlines()
             if len(lines) > max_lines:
                 lines = lines[:max_lines]
                 truncated = True
-                text = "\n".join(lines)
+                text = "".join(lines)
             language = _infer_language(filename, transform.get("language"))
             if language == "markdown" and view.get("kind") != "code":
                 blocks.append({"kind": "markdown", "title": title, "text": text})
@@ -693,6 +740,10 @@ def run_declarative_transform(
                         "truncated": truncated,
                     }
                 )
+            if language in {"csv", "tsv"} and not fetched.get("offset") and raw_bytes is not None:
+                table = _result_table(text, language, truncated)
+                if table:
+                    blocks.append(table)
             if truncated:
                 blocks.append(
                     {

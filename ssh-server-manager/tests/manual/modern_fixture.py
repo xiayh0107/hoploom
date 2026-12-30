@@ -443,6 +443,11 @@ def fixture_environment():
         (remote / "readme.txt").write_text("loopback SFTP download\n")
         (remote / ".hidden.txt").write_text("hidden fixture\n")
         (remote / "unicode-部署.txt").write_text("Unicode fixture\n")
+        (remote / "reports").mkdir()
+        (remote / "reports" / "01.csv").write_bytes(
+            'sample,score\r\n"run,一",1e-6\r\n"run,二",-0.50\r\n'.encode()
+        )
+        (remote / "reports" / "02.R").write_bytes(b"print('source only')\n")
         (remote / "empty").mkdir()
         (remote / "large").mkdir()
         for index in range(5005):

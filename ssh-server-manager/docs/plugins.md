@@ -23,7 +23,7 @@ Every operation follows a **Fetch -> Transform -> Render** pipeline:
 
 Synced automatically into the local registry:
 
-- `official.preview-text` — Bounded UTF-8 text, log, JSON, YAML, Markdown, and source-code preview with offset paging.
+- `official.preview-text` — Bounded UTF-8 text, log, JSON, YAML, Markdown, CSV/TSV samples and source code with offset paging.
 - `official.preview-media` — PNG, JPEG, GIF, WebP, BMP, and SVG preview with pure-Python image dimensions and safe `data:`/`blob:` rendering.
 - `official.service-gpu` — Read-only `nvidia-smi` GPU utilization, memory, and temperature telemetry.
 - `official.service-docker` — Read-only `docker ps` container overview.
@@ -57,11 +57,28 @@ hoploom preview web1:/var/log/nginx/access.log --max-bytes 65536
 hoploom preview lab-gpu:/data/results.parquet --plugin official.preview-data --json
 ```
 
-How remote preview fetches bytes safely:
+### CSV, TSV and analysis scripts
+
+Use `hoploom preview lab-gpu:/data/results.tsv --plugin official.preview-text --json`
+to choose the built-in reader even if an optional plugin has higher priority.
+It can append a `table` to the original `code` block when the slice begins at
+byte zero. It accepts UTF-8, a leading BOM, quoted delimiters and multiline
+fields. Embedded tabs and line breaks become spaces in the grid. Use the source
+to inspect the original characters.
+
+The first nonempty record supplies distinct column labels. The sample includes
+at most 200 data rows, 32 columns, 64 characters per label and 512 characters
+per field. A cut-off record is omitted. Ambiguous headers, inconsistent widths
+and malformed input can leave only the source. Both blocks share one read.
+Table `total_rows` is the sample size. Check the table's `truncated` field even
+when the entire file fit in the byte limit. Formulas remain text. The reader
+shows `.R`, `.Rmd` and `.qmd` as source and never executes their contents.
+
+### Remote reads
 
 - **Dual-channel slicing (`file_slice`)**: When the host's shell shares SFTP's filesystem namespace, a bounded remote Python reader seeks directly to the requested slice (`head` / `tail`) and reads at most `max_bytes` bytes. On SFTP-only or jailed hosts, Hoploom falls back to bounded read-only SFTP staging for files within the cap, and fails explicitly with `range_unsupported_on_sftp_only_host` for oversized files rather than downloading the entire file.
 - **Read-only staging (`file_stage`)**: Binary previewers stage up to the plugin's declared `max_bytes` ceiling into an ephemeral per-request directory inside the private runtime directory (`0700`) and clean it up immediately when the request ends or disconnects.
-- **No implicit reads**: Opening the Files page, listing directories, or selecting a row never calls `/files/preview`. Preview runs only when you click **Preview** or run `hoploom preview`.
+- **No implicit reads**: Opening the Files page, listing directories, or selecting a row never calls `/files/preview`. Opening a preview, requesting another file or range, switching previewers and refreshing are explicit reads. Table filters, sorting and switching to source stay local.
 
 ## Agent drafts and human approval
 

@@ -119,3 +119,33 @@ it('renders YAML frontmatter cleanly, merges markdown source into a view switche
   fireEvent.click(screen.getByRole('button', {name: 'Next match'}));
   expect(screen.getByRole('status')).toHaveTextContent('2/2');
 });
+
+it('filters and sorts a result sample locally, with its source available without losing the filter', () => {
+  render(<PluginBlockRenderer variant="pane" blocks={[
+    {kind:'code', title:'File preview', language:'csv', text:'run,score\nA,-3.1\nB,2.5\nC,1e-6\nD,0.25', line_start:1, truncated:false},
+    {kind:'table', title:'CSV', columns:['run','score'], rows:[['A','-3.1'],['B','2.5'],['C','1e-6'],['D','0.25']], truncated:false, total_rows:4},
+  ]}/>);
+  expect(screen.queryByText('run,score')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', {name:'score'}));
+  expect(screen.getAllByRole('row').slice(1).map(row => row.children[0].textContent)).toEqual(['A','C','D','B']);
+  fireEvent.change(screen.getByLabelText('Filter CSV'), {target:{value:'zzz'}});
+  fireEvent.click(screen.getByRole('button', {name:'Source'}));
+  expect(screen.getByRole('button', {name:'Source'})).toHaveFocus();
+  expect(screen.getByText('run,score')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', {name:'Table'}));
+  expect(screen.getByLabelText('Filter CSV')).toHaveValue('zzz');
+  fireEvent.click(screen.getByRole('button', {name:'Clear filter'}));
+  expect(screen.getByLabelText('Filter CSV')).toHaveFocus();
+  expect(screen.getAllByRole('row')).toHaveLength(5);
+});
+
+it('orders integer IDs outside the safe Number range without merging distinct values', () => {
+  const rows = [['9007199254740993'], ['9007199254740992'], ['-10'], ['-20']];
+  render(<PluginBlockRenderer blocks={[
+    {kind:'code', title:'File preview', language:'tsv', text:'id', line_start:1, truncated:false},
+    {kind:'table', title:'TSV', columns:['id'], rows, truncated:false, total_rows:4},
+  ]}/>);
+  fireEvent.click(screen.getByRole('button', {name:'id'}));
+  expect(screen.getAllByRole('cell').map(cell => cell.textContent))
+    .toEqual(['-20', '-10', '9007199254740992', '9007199254740993']);
+});

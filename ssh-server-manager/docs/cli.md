@@ -689,8 +689,15 @@ Preview a remote file through a matching `file.previewer` plugin without
 downloading the whole file. Built-in previewers handle bounded UTF-8 text/code
 (`official.preview-text`) and images (`official.preview-media`); install
 `official.preview-archive`, `official.preview-data`, or
-`official.preview-document` for archives, Parquet/CSV/NumPy/HDF5, PDF, DOCX,
+`official.preview-document` for archives, Parquet/NumPy/HDF5, PDF, DOCX,
 and XLSX files.
+
+`hoploom preview lab:/work/results.csv --plugin official.preview-text --json`
+returns a bounded source block and, for compatible CSV or TSV at byte zero,
+a table of up to 200 rows and 32 columns. The first row supplies headings.
+A table's `total_rows` counts sampled data rows. Check its `truncated` flag as
+well as the file range. R, R Markdown and Quarto files open as source.
+See [preview formats](plugins.md#remote-file-preview).
 
 - When the host's shell shares SFTP's filesystem namespace, `file_slice` reads
   exact byte ranges remotely without transferring the full file. On SFTP-only

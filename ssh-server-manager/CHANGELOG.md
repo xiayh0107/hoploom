@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Review remote results
+
+- **Files** can open the previous or next regular file in the current filtered
+  and sorted list. Only the requested file is read. Escape returns focus to
+  the file. If a read fails, **Refresh preview** retries that file or range.
+- The built-in text preview displays a CSV or TSV sample and its original
+  source from one bounded read. Filter and sort up to 200 rows locally.
+  Whole-number IDs retain their ordering above the JavaScript safe range.
+  The first row supplies column names. If the structure is unclear, use Source.
+- Preview R, R Markdown and Quarto source without running code. The same
+  bounded previews are available through `hoploom preview` and the local API.
+
 ## 0.13.2 — 2026-12-28
 
 ### SSH diagnostics and Slurm access

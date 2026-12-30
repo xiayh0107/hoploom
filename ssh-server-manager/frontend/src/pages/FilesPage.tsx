@@ -108,6 +108,8 @@ export default function FilesPage({hosts, credentials = noCredentials, runtime, 
   const [copiedPath, setCopiedPath] = useState(false);
   const previewController = useRef<AbortController | null>(null);
   const previewSequence = useRef(0);
+  const drawer = useRef<HTMLElement>(null);
+  const previewButtons = useRef(new Map<string, HTMLButtonElement>());
   const fileInput = useRef<HTMLInputElement>(null);
   const uploadDestination = useRef<UploadDestination | null>(null);
   const downloading = useDownloading();
@@ -146,13 +148,26 @@ export default function FilesPage({hosts, credentials = noCredentials, runtime, 
     if (changed.size) setTabs(previous => previous.map(tab => changed.has(tab.hostId) ? {...tab, listing: undefined, selected: undefined, error: undefined, loading: true, enriching: false} : tab));
   }, [identities]);
   useEffect(() => {closePreview();}, [activeId, activeTab?.hostId, identity, activeTab?.path]);
+  // An explicit preview should be reachable even when the list fills a phone screen.
+  useEffect(() => {
+    if (!preview?.path) return;
+    drawer.current?.focus({preventScroll: true});
+    drawer.current?.scrollIntoView?.({block: 'nearest'});
+  }, [preview?.path]);
+  function dismissPreview() {
+    const target = preview && previewButtons.current.get(preview.path);
+    closePreview();
+    (target || document.getElementById('files-content'))?.focus();
+  }
   useEffect(() => {
     if (!preview) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || document.querySelector('.modal-backdrop')) return;
       const target = event.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) return;
-      if (previewExpanded) {event.preventDefault(); setPreviewExpanded(false);}
+      event.preventDefault();
+      if (previewExpanded) setPreviewExpanded(false);
+      else dismissPreview();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -180,6 +195,10 @@ export default function FilesPage({hosts, credentials = noCredentials, runtime, 
 
   function openPreview(entry: DirectoryEntry, options: {pluginKey?: string; operation?: string; offset?: number; maxBytes?: number; keepMatches?: FilePreviewMatch[]} = {}) {
     if (!host || entry.type !== 'file') return;
+    if (entry.path !== preview?.path) {
+      setCopiedPath(false);
+      setShowPreviewDetails(false);
+    }
     const hostId = host.id;
     previewController.current?.abort();
     const controller = new AbortController();
@@ -191,7 +210,6 @@ export default function FilesPage({hosts, credentials = noCredentials, runtime, 
       pluginKey: options.pluginKey, operation: options.operation,
       offset: options.offset, maxBytes: options.maxBytes,
       loading: true, matches: existingMatches,
-      response: preview?.path === entry.path ? preview.response : undefined,
     });
     const body: Record<string, unknown> = {path: entry.path};
     if (options.pluginKey) body.plugin_key = options.pluginKey;
@@ -346,10 +364,10 @@ export default function FilesPage({hosts, credentials = noCredentials, runtime, 
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {event.preventDefault(); setHostSearch(''); setSwitcher('switch');}
-      if (event.key === 'Escape') {setPathEdit(false); if (!switcher && !editor && !deletePath && !previewExpanded) setFocus(false);}
+      if (event.key === 'Escape' && !event.defaultPrevented) {setPathEdit(false); if (!switcher && !editor && !deletePath && !previewExpanded && !preview) setFocus(false);}
     };
     window.addEventListener('keydown', key); return () => window.removeEventListener('keydown', key);
-  }, [switcher, editor, deletePath, previewExpanded]);
+  }, [switcher, editor, deletePath, previewExpanded, !!preview]);
 
   const entries = useMemo(() => {
     const values = (listing?.entries || []).filter(entry => showHidden || !entry.hidden);
@@ -365,6 +383,13 @@ export default function FilesPage({hosts, credentials = noCredentials, runtime, 
       return (comparison || a.name.localeCompare(b.name)) * (sort.descending ? -1 : 1);
     });
   }, [listing, showHidden, sort]);
+
+  const reviewFiles = useMemo(() => entries.slice(0, visibleCount).filter(e => e.type === 'file'), [entries, visibleCount]);
+  function reviewFile(entry: DirectoryEntry) {
+    if (!activeTab) return;
+    updateTab(activeTab.id, {selected: entry.path});
+    openPreview(entry);
+  }
 
   function navigate(path?: string) {
     if (!activeTab) return;
@@ -518,7 +543,10 @@ export default function FilesPage({hosts, credentials = noCredentials, runtime, 
                 return <tr key={entry.path} className={isSelected ? 'selected' : ''} onClick={() => updateTab(activeTab.id, {selected: entry.path})}>
                   <td><button className="files-name" onClick={() => entry.type === 'directory' ? navigate(entry.path) : updateTab(activeTab.id, {selected: entry.path})}><span className={`files-entry-icon ${entry.type}`}><Icon name={entry.type === 'directory' ? 'folder' : entry.type === 'symlink' ? 'link' : 'file'} size={16}/></span><strong>{entry.name}</strong>{entry.type === 'symlink' && <span className="files-link-target">→ {entry.link_target || 'target unavailable'}</span>}</button>{restriction && entry.type === 'file' && <span className="files-limit-badge">{restriction}</span>}</td>
                   <td className="files-size-column">{entry.type === 'file' ? bytes(entry.size) : '—'}</td><td className="files-modified-column" title={entry.modified_at || 'Exact timestamp unavailable'}>{modified(entry)}</td><td className="files-permissions-column mono">{entry.permissions || '—'}</td><td className="files-owner-column" title={`Group: ${entry.group || (entry.gid != null ? String(entry.gid) : '—')}`}>{owner(entry)}</td>
-                  <td className="files-action-column"><span className="files-row-actions">{entry.type === 'file' && <button className="files-download files-preview-btn" aria-label={`Preview ${entry.name}`} title={`Preview ${entry.name}`} onClick={event => {event.stopPropagation(); updateTab(activeTab.id, {selected: entry.path}); openPreview(entry);}}><Icon name="eye" size={16}/></button>}{entry.type !== 'directory' && <button className="files-download" aria-label={`Download ${entry.name}`} disabled={!allowed || downloading(host.id, entry.path)} title={restriction || `Download ${entry.name}`} onClick={event => {event.stopPropagation(); getFile(entry);}}><Icon name="download" size={16}/></button>}</span></td>
+                  <td className="files-action-column"><span className="files-row-actions">{entry.type === 'file' && <button className="files-download files-preview-btn" ref={node => {
+                    if (node) previewButtons.current.set(entry.path, node);
+                    else previewButtons.current.delete(entry.path);
+                  }} aria-label={`Preview ${entry.name}`} title={`Preview ${entry.name}`} onClick={event => {event.stopPropagation(); reviewFile(entry);}}><Icon name="eye" size={16}/></button>}{entry.type !== 'directory' && <button className="files-download" aria-label={`Download ${entry.name}`} disabled={!allowed || downloading(host.id, entry.path)} title={restriction || `Download ${entry.name}`} onClick={event => {event.stopPropagation(); getFile(entry);}}><Icon name="download" size={16}/></button>}</span></td>
                 </tr>;
               })}</tbody>
             </table></div>
@@ -530,6 +558,8 @@ export default function FilesPage({hosts, credentials = noCredentials, runtime, 
           </>}
         </div>
         {preview && (() => {
+          const index = staleListing || activeTab.error ? -1 : reviewFiles.findIndex(e => e.path === preview.path);
+          const previous = reviewFiles[index - 1], next = reviewFiles[index + 1];
           const previewEntry = listing?.entries.find(e => e.path === preview.path) || {name: preview.name, path: preview.path, type: 'file' as const, size: preview.size, modified: '', permissions: '', owner: '', group: '', hidden: false};
           const activeMatch = preview.matches.find(m => m.plugin_key === (preview.pluginKey || preview.response?.plugin_key));
           const ops = activeMatch?.operations || [];
@@ -543,7 +573,7 @@ export default function FilesPage({hosts, credentials = noCredentials, runtime, 
             preview.response
             && (preview.response.plugin_key === 'official.preview-text' || preview.response.channel === 'remote_slice' || preview.response.channel === 'sftp_stage_fallback')
             && totalBytes != null && readBytes != null
-            && (preview.response.truncated || sliceOffset > 0 || totalBytes > readBytes)
+            && (sliceOffset > 0 || totalBytes > readBytes)
           );
           const contentBlocks = allBlocks.filter(b => {
             if (b === metadataBlock) return false;
@@ -556,7 +586,7 @@ export default function FilesPage({hosts, credentials = noCredentials, runtime, 
           const drawerStyle = previewExpanded ? undefined : ({'--preview-width': `${previewWidth}px`} as CSSProperties);
           return <>
             {previewExpanded && <div className="files-preview-scrim" onMouseDown={() => setPreviewExpanded(false)} aria-hidden="true"/>}
-            <aside className={`files-preview-drawer${previewExpanded ? ' expanded' : ''}`} style={drawerStyle} aria-label={`File preview ${preview.name}`}>
+            <aside ref={drawer} tabIndex={-1} className={`files-preview-drawer${previewExpanded ? ' expanded' : ''}`} style={drawerStyle} aria-label={`File preview ${preview.name}`}>
               {!previewExpanded && <div className="files-preview-resizer" role="separator" aria-orientation="vertical" aria-label="Resize preview panel" title="Drag to resize" onPointerDown={startResizePreview}/>}
               <header className="files-preview-head">
                 <div className="files-preview-title" title={preview.path}>
@@ -569,14 +599,21 @@ export default function FilesPage({hosts, credentials = noCredentials, runtime, 
                   </small>
                 </div>
                 <div className="files-preview-actions">
-                  {preview.loading && <Button variant="ghost" onClick={closePreview}>Cancel</Button>}
+                  {preview.loading && <Button variant="ghost" onClick={dismissPreview}>Cancel</Button>}
                   <Button variant="ghost" className={showPreviewDetails ? 'pressed' : ''} aria-pressed={showPreviewDetails} aria-label="File details" title="File details" onClick={() => setShowPreviewDetails(v => !v)}><Icon name="info" size={14}/></Button>
                   {canDownloadPreview && <Button variant="ghost" aria-label={`Download previewed ${preview.name}`} title="Download file" disabled={downloading(host.id, preview.path)} onClick={() => getFile(previewEntry)}><Icon name="download" size={14}/></Button>}
                   <Button variant="ghost" aria-pressed={previewExpanded} aria-label={previewExpanded ? 'Restore split preview' : 'Expand preview'} title={previewExpanded ? 'Restore split view (Esc)' : 'Expand preview'} onClick={() => setPreviewExpanded(v => !v)}><Icon name={previewExpanded ? 'collapse' : 'expand'} size={14}/></Button>
                   <Button variant="ghost" aria-label="Refresh preview" title="Refresh preview" disabled={preview.loading} onClick={() => openPreview(previewEntry, {pluginKey: preview.pluginKey, operation: preview.operation, offset: preview.offset, maxBytes: preview.maxBytes, keepMatches: preview.matches})}><Icon name="refresh" size={14}/></Button>
-                  <Button variant="ghost" aria-label="Close preview" title="Close preview" onClick={closePreview}><Icon name="close" size={14}/></Button>
+                  <Button variant="ghost" aria-label="Close preview" title="Close preview" onClick={dismissPreview}><Icon name="close" size={14}/></Button>
                 </div>
               </header>
+              {index >= 0 && reviewFiles.length > 1 && <div className="files-review" role="group" aria-label="Browse visible files">
+                <Button variant="ghost" aria-label="Previous file" disabled={!previous}
+                  title={previous?.name} onClick={() => reviewFile(previous)}>‹ <span>{previous?.name || 'Previous'}</span></Button>
+                <span aria-live="polite" aria-atomic="true"><span className="sr-only">{preview.name}, file </span>{index + 1} of {reviewFiles.length}</span>
+                <Button variant="ghost" aria-label="Next file" disabled={!next}
+                  title={next?.name} onClick={() => reviewFile(next)}><span>{next?.name || 'Next'}</span> ›</Button>
+              </div>}
               {showPreviewDetails && <div className="files-preview-details">
                 <div className="files-preview-path-row">
                   <span className="mono">{preview.path}</span>
@@ -603,10 +640,10 @@ export default function FilesPage({hosts, credentials = noCredentials, runtime, 
               </div>}
               <div className="files-preview-body">
                 <ErrorNotice error={preview.error}/>
-                {preview.loading && !preview.response && <div className="files-loading" role="status">Loading preview…</div>}
-                {preview.response && <div className={`files-preview-content${preview.loading ? ' loading-stale' : ''}`}>
+                {preview.loading && <div className="files-loading" role="status">Loading preview…</div>}
+                {preview.response && <div className="files-preview-content">
                   <Suspense fallback={<p className="muted">Rendering preview…</p>}>
-                    <PluginBlockRenderer blocks={contentBlocks} variant="pane"/>
+                    <PluginBlockRenderer key={preview.path} blocks={contentBlocks} variant="pane"/>
                   </Suspense>
                 </div>}
               </div>

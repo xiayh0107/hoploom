@@ -1,8 +1,8 @@
 api_version: hoploom.plugin/v1
 key: official.preview-text
 name: Text & Code Preview
-version: 1.0.0
-description: Preview UTF-8 text, logs, configuration files, Markdown, CSV, and source code using bounded slices.
+version: 1.1.0
+description: Preview UTF-8 text, logs, configuration files, Markdown, CSV/TSV tables, R, Quarto and other source code using bounded slices.
 tier: declarative
 priority: 10
 capabilities:
@@ -29,6 +29,9 @@ capabilities:
         - .html
         - .css
         - .py
+        - .r
+        - .rmd
+        - .qmd
         - .js
         - .ts
         - .tsx

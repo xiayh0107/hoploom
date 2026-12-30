@@ -315,9 +315,20 @@ check source size before transfer and staged size afterward; nonregular entries
 and symlinks with unverifiable target size are refused. Use `hoploom get` /
 `hoploom put` for larger transfers.
 
-Transfers belong to the app, not to the Files page: they keep running when you
-switch file tabs, hosts or pages, and the **Transfers** dock in the corner lists
-each one until you clear it. Two run at a time and up to eight more wait; each
+**Previous file** and **Next file** use the visible, filtered and sorted regular
+files in the current folder. Each click opens only the named file. A failed
+read clears the old content. Use **Refresh preview** to retry. Press Escape to
+leave an expanded preview, then press Escape again to return to the file.
+
+For CSV and TSV, the built-in text preview offers **Table** and **Source** from
+the same read. Sorting and filtering affect only the visible sample. Its first
+row is treated as a header. Check **Sample** and the byte range before
+interpreting counts. Invalid rows may leave only the source. R, R Markdown
+and Quarto open as read-only source. See [file formats](plugins.md#csv-tsv-and-analysis-scripts).
+
+Transfers keep running when you switch file tabs, hosts or pages.
+The **Transfers** dock lists each one until you clear it. Collapse the dock
+to reach any file actions underneath it. Two run at a time and up to eight more wait; each
 row can be cancelled. A row shows a percentage only for bytes actually counted:
 first between the browser and Hoploom, then on the host while SFTP writes an
 upload or fetches a download. Host-side upload progress is how far SFTP has

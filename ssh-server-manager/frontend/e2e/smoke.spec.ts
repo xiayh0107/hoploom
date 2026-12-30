@@ -1402,3 +1402,81 @@ test('Plugins hub, host Services card, and explicit file preview work without im
   await expect(drawer.getByText('Hello from preview')).toBeVisible();
   assertClean(state);
 });
+
+for (const width of [390, 1440]) test(`review adjacent results and return to the list at ${width}px`, async ({page}, info) => {
+  await page.setViewportSize({width, height: 900});
+  const state = await mockApi(page);
+  await page.goto(`/assets/#/files/${encodeURIComponent(hosts[0].id)}`);
+  const reads = () => state.requests.filter(r => r.path.endsWith('/files/preview'));
+  const first = page.getByRole('button', {name:'Preview app.py', exact:true});
+  await first.focus();
+  await page.keyboard.press('Enter');
+  const drawer = page.getByRole('complementary', {name:/File preview/});
+  await expect(drawer.getByText('Hello from preview')).toBeVisible();
+  await expect(drawer.getByText('Hello from preview')).toBeInViewport();
+  await page.screenshot({path:info.outputPath(`review-${width}.png`)});
+  expect(reads()).toHaveLength(1);
+  await expect(drawer.getByRole('button', {name:'Previous file'})).toBeDisabled({timeout:2000});
+  const next = drawer.getByRole('button', {name:'Next file'});
+  await next.focus();
+  await page.keyboard.press('Enter');
+  await expect(drawer).toHaveAccessibleName('File preview backup.tar.gz');
+  await drawer.getByRole('button', {name:'Previous file'}).click();
+  await expect(drawer).toHaveAccessibleName('File preview app.py');
+  await page.keyboard.press('Escape');
+  await expect(drawer).toHaveCount(0);
+  await expect(first).toBeFocused();
+  expect(reads()).toHaveLength(3);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  assertClean(state);
+});
+
+for (const width of [390, 844, 1440]) test(`result tables at ${width}px keep filters local and recover after a failed read`, async ({page}, info) => {
+  const landscape = width === 844;
+  await page.setViewportSize({width, height: landscape ? 390 : 900});
+  await page.emulateMedia({colorScheme: width === 390 ? 'dark' : 'light', reducedMotion: 'reduce'});
+  const state = await mockApi(page);
+  const name = '2026-12-30_队列分析_模型评分_第十二次运行.csv';
+  await page.route('**/api/v1/hosts/*/files', async route => {
+    const names = ['baseline.csv', name, 'results.tsv', 'summary.Rmd'];
+    const entries = names.map((name, i) => ({name, path:'/srv/results/'+name, type:'file', hidden:false,
+      size:1234 + i, modified:'Dec 30 12:00', modified_at:observed, permissions:'-rw-r--r--', owner:'deploy', group:'deploy'}));
+    await route.fulfill({json:{alias:hosts[0].alias, path:'/srv/results', entries, total:names.length, enriched:true,
+      parent:'/srv', unparsed:0, latency_ms:15, truncated:false, matching_total:names.length}});
+  });
+  let calls = 0;
+  await page.route('**/files/preview', async route => {
+    calls++;
+    if (calls === 1 || route.request().postDataJSON().operation === 'tail') {
+      return route.fulfill({status:502, json:{message:'Connection interrupted'}});
+    }
+    const rows = Array.from({length: 24}, (_, i) => [`trial-${i+1}`, i % 2 ? 'control' : 'treated', (0.82+i/200).toFixed(3), String(18+i)]);
+    const columns = ['Sample', 'Group', 'Score', 'Count'];
+    await route.fulfill({json:{ok:true, plugin_key:'official.preview-text', plugin_name:'Text & Code Preview', operation:'preview',
+      summary:'25 line(s)', latency_ms:12, read_bytes:1235, total_bytes:landscape ? 500000 : 1235, blocks:[
+        {kind:'code', language:'csv', text:[columns,...rows].join('\n'), title:'File preview', line_start:1},
+        {kind:'table', columns, rows, title:'CSV', total_rows:rows.length, truncated:false},
+      ]}});
+  });
+  await page.goto(`/assets/#/files/${encodeURIComponent(hosts[0].id)}`);
+  await page.getByRole('button',{name:'Preview '+name}).click();
+  await expect(page.getByText('Connection interrupted')).toBeVisible();
+  await page.getByRole('button',{name:'Refresh preview'}).click();
+  const table = page.getByRole('table', {name:'CSV'});
+  await expect(table).toBeInViewport();
+  await expect(table.getByRole('row').nth(1)).toBeInViewport();
+  await page.getByLabel('Filter CSV').fill('control');
+  await expect(table.getByRole('row')).toHaveCount(13);
+  await table.getByRole('button',{name:'Score'}).click();
+  await page.screenshot({path:info.outputPath(`results-${width}.png`)});
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  expect(calls).toBe(2);
+  if (landscape) {
+    await page.locator('.files-preview-pager').getByRole('button', {name:'Tail'}).click();
+    await expect(page.getByText('Connection interrupted')).toBeVisible();
+    await expect(table).toHaveCount(0);
+    await expect(page.locator('.files-preview-range')).toHaveCount(0);
+    expect(calls).toBe(3);
+  }
+  assertClean(state);
+});

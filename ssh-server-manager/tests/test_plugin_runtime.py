@@ -182,3 +182,57 @@ def test_cli_plugin_list_resolve_attach_and_doctor(tmp_path, monkeypatch, capsys
     assert "plugins" in doctor_out
     assert doctor_out["plugins"]["builtin"] == 7
     assert doctor_out["plugins"]["required"] is False
+
+
+def file_blocks(name, content, **metadata):
+    op = {"id": "preview", "transform": {"parser": "raw_text", "view": {"kind": "code"}}}
+    return run_declarative_transform(op, {"filename": name, "raw_bytes": content, **metadata})
+
+
+@pytest.mark.parametrize("ext,sep", [("CSV", ","), ("tsv", "\t")])
+def test_results_table_and_source_share_one_slice(ext, sep):
+    source = f'\ufeffname{sep}value\r\n"张{sep}三"{sep}"first\nsecond"\r\nb{sep}"a""b"\r\n'
+    result = file_blocks("results." + ext, source.encode())
+    assert [b["kind"] for b in result["blocks"]] == ["code", "table"]
+    code, table = result["blocks"]
+    assert code["text"] == source
+    assert table["columns"] == ["name", "value"]
+    expected_name = "张,三" if sep == "," else "张 三"
+    assert table["rows"] == [[expected_name, "first second"], ["b", 'a"b']]
+    assert table["total_rows"] == 2 and not result["truncated"]
+
+
+@pytest.mark.parametrize("ext,sep", [("csv", ","), ("tsv", "\t")])
+def test_result_line_cap_preserves_record_boundaries(ext, sep):
+    prefix = f"name{sep}value\r\nA{sep}23\u2028B{sep}45\r\n"
+    result = file_blocks("jobs." + ext, (prefix + f"C{sep}1\r\n" * 5000).encode())
+    assert result["truncated"] and result["blocks"][0]["text"].startswith(prefix)
+    assert "table" not in {block["kind"] for block in result["blocks"]}
+
+
+def test_results_preview_never_invents_an_incomplete_record():
+    for incomplete in [b"b,partial", b'b,"partial\n', b"b,"]:
+        result = file_blocks("jobs.csv", b"job,state\na,done\n" + incomplete, truncated=True)
+        table = next(b for b in result["blocks"] if b["kind"] == "table")
+        assert table["rows"] == [["a", "done"]] and table["truncated"]
+    sample = file_blocks("jobs.tsv", b"job\tstate\n" + b"a\tdone\n" * 600)
+    assert sample["truncated"]
+    assert len(sample["blocks"][1]["rows"]) == 200
+    assert not sample["blocks"][0]["truncated"]
+
+
+@pytest.mark.parametrize("content", [
+    b"", b"not delimited\none column\n", b"x,y\none\n", b'a,b\n"partial\n',
+    b'a,a\n1,2\n', b'x,y\n1,\xff\n', b'x,y\n1,' + b'a' * 513, b'a,' * 35 + b'b\n',
+])
+def test_unreliable_results_stay_source_only(content):
+    blocks = file_blocks("results.csv", content)["blocks"]
+    assert [block["kind"] for block in blocks] == ["code"]
+    assert not any(b["kind"] == "table" for b in file_blocks("results.csv", b"x,y\n1,2\n", offset=8)["blocks"])
+
+
+def test_r_project_sources_are_inert_code():
+    for name, language in [("job.R", "r"), ("job.Rmd", "rmarkdown"), ("report.qmd", "quarto")]:
+        blocks = file_blocks(name, b"# Heading\n<script>test</script>\n")["blocks"]
+        assert len(blocks) == 1 and blocks[0]["kind"] == "code"
+        assert blocks[0]["language"] == language

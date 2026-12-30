@@ -229,6 +229,10 @@ test('real routed SFTP browse, upload conflict, explicit overwrite and download'
   expect(await downloadText(page, 'existing.txt')).toBe('explicit browser replacement\n');
   await page.getByLabel('Upload file').setInputFiles({name: 'new-browser.txt', mimeType: 'text/plain', buffer: Buffer.from('atomic no-overwrite upload\n')});
   await expect(table).toContainText('new-browser.txt');
+  // Five completed transfers can cover the action column on shorter screens.
+  const toggle = transfers.getByRole('button', {name: /^Transfers/});
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   expect(await downloadText(page, 'new-browser.txt')).toBe('atomic no-overwrite upload\n');
   await page.getByRole('button', {name: 'Switch file host', exact: true}).click();
   const switcher = page.getByRole('dialog', {name: 'Switch file host', exact: true});
@@ -350,3 +354,26 @@ test.describe('slow host transfers', () => {
   });
 });
 
+
+test('SFTP result table, source and adjacent R script use only explicit reads', async ({page, loopback}) => {
+  let reads = 0;
+  page.on('request', request => {if (request.url().endsWith('/files/preview')) reads++;});
+  await files(page, loopback, 'direct', '/reports');
+  await page.getByRole('button', {name: '01.csv', exact: true}).click();
+  expect(reads).toBe(0);
+  await page.getByRole('button', {name: 'Preview 01.csv'}).click();
+  const table = page.getByRole('table', {name: 'CSV'});
+  await expect(table).toContainText('run,一');
+  await table.getByRole('button', {name: 'score'}).click();
+  await expect(table.getByRole('row').nth(1)).toContainText('run,二');
+  await page.getByLabel('Filter CSV').fill('二');
+  await expect(table).not.toContainText('run,一');
+  await page.getByRole('button', {name: 'Source', exact: true}).click();
+  await expect(page.getByText('"run,一",1e-6', {exact: true})).toBeVisible();
+  expect(reads).toBe(1);
+  await page.getByRole('button', {name: 'Next file'}).click();
+  await expect(page.getByText("print('source only')", {exact: true})).toBeVisible();
+  await page.getByRole('button', {name: 'Close preview'}).click();
+  await expect(page.getByRole('button', {name:'Preview 02.R'})).toBeFocused();
+  expect(reads).toBe(2);
+});

@@ -385,6 +385,15 @@ ProxyJump chains are ordered and checked for loops.
 
 ## Remote files
 
+In **Files**, preview a CSV or TSV, filter rows, sort a column or switch to
+**Source**. The built-in previewer uses one bounded read for both views.
+**Previous file** and **Next file** follow the visible list. You can also read
+R, R Markdown and Quarto source without running it.
+
+```bash
+hoploom preview gpu01:/remote/result.csv --plugin official.preview-text --json
+```
+
 Resolve remembered working directories before searching blindly:
 
 ```bash

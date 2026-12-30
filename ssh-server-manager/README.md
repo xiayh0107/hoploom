@@ -125,6 +125,9 @@ browser with a one-time tokenized URL.
   app` records where you work on a host; `hoploom path resolve` answers
   "where does this fleet keep its application" in one read, with no connection,
   grouping hosts that share a layout.
+- **Result previews** — open a CSV or TSV in **Files**. Sort or filter the
+  bounded sample, compare it with **Source**, then open the next visible file.
+  R, R Markdown and Quarto files open as source. See [file preview](docs/plugins.md#remote-file-preview).
 - **File transfer** — `hoploom get web1:/srv/app/config.yml .` and
   `hoploom put ./config.yml web1:/srv/app/` move files over the same SFTP path
   and vault credentials, and `--recursive` copies a whole tree, so no password

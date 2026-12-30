@@ -6,6 +6,7 @@ type Props = {blocks: ViewBlock[]; variant?: 'card' | 'pane'};
 
 type GroupedItem =
   | {kind: 'single'; block: ViewBlock}
+  | {kind: 'result'; table: Extract<ViewBlock, {kind: 'table'}>; source: Extract<ViewBlock, {kind: 'code'}>}
   | {kind: 'markdown_pair'; markdown: Extract<ViewBlock, {kind: 'markdown'}>; source: Extract<ViewBlock, {kind: 'code'}>};
 
 export default function PluginBlockRenderer({blocks, variant = 'card'}: Props) {
@@ -14,7 +15,11 @@ export default function PluginBlockRenderer({blocks, variant = 'card'}: Props) {
     for (let i = 0; i < blocks.length; i++) {
       const current = blocks[i];
       const next = blocks[i + 1];
-      if (current.kind === 'markdown' && next?.kind === 'code' && (next.language === 'markdown' || next.title === 'Markdown source')) {
+      if (current.kind === 'code' && (current.language === 'csv' || current.language === 'tsv')
+          && next?.kind === 'table' && next.title === current.language.toUpperCase()) {
+        out.push({kind: 'result', source: current, table: next});
+        i++;
+      } else if (current.kind === 'markdown' && next?.kind === 'code' && (next.language === 'markdown' || next.title === 'Markdown source')) {
         out.push({kind: 'markdown_pair', markdown: current, source: next});
         i++;
       } else {
@@ -26,7 +31,9 @@ export default function PluginBlockRenderer({blocks, variant = 'card'}: Props) {
 
   if (!items.length) return <p className="muted">No output blocks returned.</p>;
   return <div className={`plugin-blocks plugin-blocks-${variant}`}>
-    {items.map((item, index) => item.kind === 'markdown_pair'
+    {items.map((item, index) => item.kind === 'result'
+      ? <TableBlockView key={`result-${index}`} block={item.table} source={item.source} variant={variant}/>
+      : item.kind === 'markdown_pair'
       ? <MarkdownBlockView key={`md-pair-${index}`} block={item.markdown} source={item.source} variant={variant}/>
       : <BlockCard key={`${item.block.kind}-${index}`} block={item.block} variant={variant}/>)}
   </div>;
@@ -71,7 +78,14 @@ function BlockCard({block, variant}: {block: ViewBlock; variant: 'card' | 'pane'
   }
 }
 
-function TableBlockView({block, variant}: {block: Extract<ViewBlock, {kind: 'table'}>; variant: 'card' | 'pane'}) {
+function TableBlockView({block, variant, source}: {
+  block: Extract<ViewBlock, {kind: 'table'}>;
+  variant: 'card' | 'pane';
+  source?: Extract<ViewBlock, {kind: 'code'}>;
+}) {
+  const [showSource, setShowSource] = useState(false);
+  const switchFocus = useRef(false);
+  const filterInput = useRef<HTMLInputElement>(null);
   const [filter, setFilter] = useState('');
   const [sortCol, setSortCol] = useState<number | null>(null);
   const [desc, setDesc] = useState(false);
@@ -80,34 +94,64 @@ function TableBlockView({block, variant}: {block: Extract<ViewBlock, {kind: 'tab
     const q = filter.trim().toLocaleLowerCase();
     const matched = q ? block.rows.filter(row => row.some(cell => cell.toLocaleLowerCase().includes(q))) : [...block.rows];
     if (sortCol !== null) {
-      matched.sort((a, b) => (a[sortCol] || '').localeCompare(b[sortCol] || '', undefined, {numeric: true, sensitivity: 'base'}) * (desc ? -1 : 1));
+      // Use one comparison per column. Mixed labels keep their natural order.
+      const numeric = source && block.rows.every(row =>
+        /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(row[sortCol]) && Number.isFinite(Number(row[sortCol])));
+      const integers = source && block.rows.every(row => /^[+-]?\d+$/.test(row[sortCol]));
+      matched.sort((a, b) => {
+        const left = a[sortCol] || '';
+        const right = b[sortCol] || '';
+        // IDs can exceed Number.MAX_SAFE_INTEGER. Only the sign of this difference matters.
+        const order = integers ? Number(BigInt(left) - BigInt(right))
+          : numeric ? Number(left) - Number(right)
+          : left.localeCompare(right, undefined, {numeric: true, sensitivity: 'base'});
+        return desc ? -order : order;
+      });
     }
     return matched;
-  }, [block.rows, filter, sortCol, desc]);
+  }, [block.rows, filter, sortCol, desc, source]);
 
   const toggleSort = (index: number) => {
     if (sortCol === index) setDesc(previous => !previous);
     else {setSortCol(index); setDesc(false);}
   };
 
+  const modeSwitch = source && <div className="segmented plugin-mode-switch" role="group" aria-label="Result view">
+    {['Table', 'Source'].map((label, i) => {
+      const pressed = showSource === (i === 1);
+      return <button type="button" key={label} aria-pressed={pressed} ref={button => {
+        if (button && pressed && switchFocus.current) {
+          switchFocus.current = false;
+          button.focus();
+        }
+      }} onClick={() => {
+        if (pressed) return;
+        switchFocus.current = true;
+        setShowSource(!showSource);
+      }}>{label}</button>;
+    })}
+  </div>;
+  if (showSource && source) return <CodeBlockView block={source} variant={variant} modeSwitch={modeSwitch}/>;
+
   return <section className={`plugin-block plugin-block-table${variant === 'pane' ? ' plugin-block-fill' : ''}`}>
-    <div className="plugin-block-head">
-      {block.title ? <h4 className="plugin-block-title">{block.title}</h4> : <span/>}
-      {block.rows.length > 3 && <label className="plugin-table-filter">
+    <div className="plugin-block-head plugin-viewer-bar">
+      {modeSwitch || (block.title ? <h4 className="plugin-block-title">{block.title}</h4> : <span/>)}
+      {(source || block.rows.length > 3) && <label className="plugin-table-filter">
         <Icon name="search" size={12}/>
-        <input aria-label={`Filter ${block.title || 'table'}`} placeholder="Filter rows" value={filter} onChange={event => setFilter(event.target.value)}/>
+        <input ref={filterInput} onKeyDown={event => {if (event.key === 'Escape') setFilter('');}} aria-label={`Filter ${block.title || 'table'}`} placeholder="Filter rows" value={filter} onChange={event => setFilter(event.target.value)}/>
       </label>}
     </div>
     <div className={`table-wrap plugin-table-wrap${variant === 'pane' ? ' plugin-table-fill' : ''}`}>
-      <table className="plugin-table">
+      <table className="plugin-table" aria-label={block.title || undefined}>
         <thead><tr>{block.columns.map((col, idx) => <th key={`${col}-${idx}`} aria-sort={sortCol === idx ? (desc ? 'descending' : 'ascending') : 'none'}>
           <button type="button" onClick={() => toggleSort(idx)}>{col}{sortCol === idx ? (desc ? ' ↓' : ' ↑') : ''}</button>
         </th>)}</tr></thead>
         <tbody>{visibleRows.map((row, rIdx) => <tr key={rIdx}>{block.columns.map((_, cIdx) => <td key={cIdx} className="mono">{row[cIdx] ?? ''}</td>)}</tr>)}</tbody>
       </table>
     </div>
-    <div className="plugin-table-foot">
-      <span>Showing {visibleRows.length} of {block.total_rows ?? block.rows.length} rows{block.truncated ? ' (truncated)' : ''}</span>
+    <div className="plugin-table-foot" role="status">
+      <span>{source && block.truncated ? 'Sample · ' : ''}Showing {visibleRows.length} of {block.total_rows ?? block.rows.length} rows{block.truncated && !source ? ' (truncated)' : ''}{source && ' · First row as header'}</span>
+      {filter && <Button variant="ghost" onClick={() => {setFilter(''); filterInput.current?.focus();}}>Clear filter</Button>}
     </div>
   </section>;
 }
