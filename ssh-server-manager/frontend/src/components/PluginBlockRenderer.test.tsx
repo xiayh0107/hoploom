@@ -149,3 +149,23 @@ it('orders integer IDs outside the safe Number range without merging distinct va
   expect(screen.getAllByRole('cell').map(cell => cell.textContent))
     .toEqual(['-20', '-10', '9007199254740992', '9007199254740993']);
 });
+
+it('keeps empty scores last in either direction and resets column state on a new schema', () => {
+  function preview(columns: string[], rows: string[][]) {
+    return <PluginBlockRenderer blocks={[
+      {kind:'code', title:'File preview', language:'csv', text:[columns, ...rows].join('\n'), line_start:1, truncated:false},
+      {kind:'table', title:'CSV', columns, rows, truncated:false, total_rows:rows.length},
+    ]}/>;
+  }
+  const {rerender} = render(preview(['id','score'], [['z',' '], ['a',' 1e-6 '], ['b','2e-9'], ['c','-0.7'], ['d','-12.4']]));
+  const order = () => screen.getAllByRole('row').slice(1).map(row => row.children[0].textContent);
+  const sort = screen.getByRole('button', {name:'score'});
+  fireEvent.click(sort);
+  expect(order()).toEqual(['d','c','b','a','z']);
+  fireEvent.click(sort);
+  expect(order()).toEqual(['a','b','c','d','z']);
+  fireEvent.change(screen.getByLabelText('Filter CSV'), {target:{value:'obsolete'}});
+  rerender(preview(['id','count'], [['x','1'],['y','2']]));
+  expect(screen.getByLabelText('Filter CSV')).toHaveValue('');
+  expect(order()).toEqual(['x','y']);
+});

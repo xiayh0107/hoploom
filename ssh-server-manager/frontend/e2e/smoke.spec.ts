@@ -1480,3 +1480,122 @@ for (const width of [390, 844, 1440]) test(`result tables at ${width}px keep fil
   }
   assertClean(state);
 });
+
+async function openScorePreview(page: Page) {
+  const state = await mockApi(page);
+  const reads: string[] = [];
+  await page.route('**/api/v1/hosts/*/files', route => {
+    const entries = ['a.csv', 'b.csv'].map(name => ({
+      name, path: '/reports/' + name, type: 'file', hidden: false, size: 128, modified: 'Dec 30 12:00',
+      modified_at: observed, permissions: '-rw-r--r--', owner: 'deploy', group: 'deploy',
+    }));
+    return route.fulfill({json: {alias: hosts[0].alias, path: '/reports', entries, parent: '/', total: 2,
+      matching_total: 2, enriched: true, unparsed: 0, latency_ms: 10, truncated: false}});
+  });
+  await page.route('**/files/preview', route => {
+    reads.push(route.request().postDataJSON().path);
+    const columns = ['id', 'score'];
+    const rows = [['trial A', '1e-6'], ['trial B', '2e-9'], ['control', ''], ['trial C', '-0.7'], ['trial D', '-12.4']];
+    if (reads.length > 1) rows.push(['trial E', '0.5']);
+    return route.fulfill({json: {ok: true, plugin_key: 'official.preview-text', plugin_name: 'Text & Code Preview',
+      operation: 'preview', summary: 'Scores', latency_ms: 10, read_bytes: 128, total_bytes: 128, blocks: [
+        {kind:'code', language:'csv', text:[columns, ...rows].join('\n'), title:'File preview', line_start:1},
+        {kind:'table', title:'CSV', columns, rows, total_rows:rows.length, truncated:false},
+      ]}});
+  });
+  await page.goto('/assets/#/files/' + encodeURIComponent(hosts[0].id));
+  const first = page.getByRole('button', {name: 'Preview a.csv', exact: true});
+  await first.click();
+  await expect(page.getByLabel('Filter CSV')).toBeVisible();
+  return {first, state, reads};
+}
+
+test('expanded file preview keeps Tab and Shift+Tab inside the preview', async ({page}) => {
+  const {first, state, reads} = await openScorePreview(page);
+  await page.getByRole('button', {name:'Expand preview'}).click();
+  const start = page.getByRole('button', {name:'File details'});
+  const end = page.getByRole('button', {name:'score', exact:true});
+  await start.focus();
+  await page.keyboard.press('Shift+Tab');
+  await expect(end).toBeFocused({timeout: 1800});
+  await page.keyboard.press('Tab');
+  await expect(start).toBeFocused();
+  await expect(page.getByRole('dialog', {name:'File preview a.csv'})).toHaveAttribute('aria-modal', 'true');
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('button', {name:'Expand preview'})).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(first).toBeFocused();
+  expect(reads).toEqual(['/reports/a.csv']);
+  assertClean(state);
+});
+
+test('Escape clears a preview search before restoring the split view or returning to the file', async ({page}) => {
+  const {first, state, reads} = await openScorePreview(page);
+  const filter = page.getByLabel('Filter CSV');
+  await filter.fill('trial');
+  await filter.press('Escape');
+  await expect(filter).toHaveValue('');
+  await filter.press('Escape');
+  await expect(first).toBeFocused({timeout: 1800});
+  await first.press('Enter');
+  await page.getByRole('button', {name:'Expand preview'}).click();
+  await page.getByRole('button', {name:'Source', exact:true}).click();
+  const find = page.getByRole('textbox', {name:'Find in File preview'});
+  await find.fill('trial');
+  await find.press('Escape');
+  await expect(find).toHaveValue('');
+  await expect(page.getByRole('button', {name:'Restore split preview'})).toBeVisible();
+  await find.press('Escape');
+  await expect(page.getByRole('button', {name:'Expand preview'})).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(first).toBeFocused();
+  expect(reads).toEqual(['/reports/a.csv', '/reports/a.csv']);
+  assertClean(state);
+});
+
+test('numeric samples with blank cells keep their ordering and filter on a same-file refresh', async ({page}) => {
+  const {state, reads} = await openScorePreview(page);
+  const table = page.getByRole('table', {name:'CSV'});
+  const scores = table.locator('tbody td:last-child');
+  await table.getByRole('button', {name:'score'}).click();
+  await expect.soft(scores).toHaveText(['-12.4', '-0.7', '2e-9', '1e-6', ''], {timeout: 1500});
+  await page.getByLabel('Filter CSV').fill('trial');
+  await page.getByRole('button', {name:'Refresh preview'}).click();
+  await expect(table.getByText('trial E')).toBeVisible();
+  await expect(page.getByLabel('Filter CSV')).toHaveValue('trial', {timeout: 1500});
+  await expect(scores).toHaveText(['-12.4', '-0.7', '2e-9', '1e-6', '0.5']);
+  await page.getByRole('button', {name:'Next file'}).click();
+  await expect(page.getByRole('complementary', {name:'File preview b.csv'})).toBeVisible();
+  await expect(page.getByLabel('Filter CSV')).toHaveValue('');
+  await expect(table.locator('th').last()).toHaveAttribute('aria-sort','none');
+  await expect(table.getByText('control')).toBeVisible();
+  expect(reads).toEqual(['/reports/a.csv', '/reports/a.csv', '/reports/b.csv']);
+  assertClean(state);
+});
+
+test('refresh hides stale results while loading and drops them if the read fails', async ({page}) => {
+  const {state, reads} = await openScorePreview(page);
+  const refresh = page.getByRole('button', {name:'Refresh preview'});
+  const table = page.getByRole('table', {name:'CSV'});
+  let resume!: () => void;
+  const wait = new Promise<void>(resolve => {resume = resolve;});
+  await page.route('**/files/preview', async route => {
+    reads.push(route.request().postDataJSON().path);
+    await wait;
+    await route.fulfill({status:502, json:{message:'Refresh interrupted'}});
+  }, {times:1});
+  try {
+    await refresh.click();
+    await expect(page.getByText('Loading preview…')).toBeVisible();
+    await expect(table).toBeHidden();
+  } finally {
+    resume();
+  }
+  await expect(page.getByText('Refresh interrupted')).toBeVisible();
+  await expect(page.locator('.plugin-table')).toHaveCount(0);
+  await refresh.click();
+  await expect(table.getByText('trial E')).toBeVisible();
+  await expect(page.getByText('Refresh interrupted')).toHaveCount(0);
+  expect(reads).toEqual(['/reports/a.csv', '/reports/a.csv', '/reports/a.csv']);
+  assertClean(state);
+});

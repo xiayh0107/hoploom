@@ -317,14 +317,19 @@ and symlinks with unverifiable target size are refused. Use `hoploom get` /
 
 **Previous file** and **Next file** use the visible, filtered and sorted regular
 files in the current folder. Each click opens only the named file. A failed
-read clears the old content. Use **Refresh preview** to retry. Press Escape to
-leave an expanded preview, then press Escape again to return to the file.
+read clears the old content. Use **Refresh preview** to retry. In an expanded
+preview, Tab and Shift+Tab stay inside the panel. Escape clears a nonempty
+row filter or source search first. With the search clear, Escape restores the
+split view, then returns focus to the file on the next press.
 
 For CSV and TSV, the built-in text preview offers **Table** and **Source** from
-the same read. Sorting and filtering affect only the visible sample. Its first
-row is treated as a header. Check **Sample** and the byte range before
-interpreting counts. Invalid rows may leave only the source. R, R Markdown
-and Quarto open as read-only source. See [file formats](plugins.md#csv-tsv-and-analysis-scripts).
+the same read. Sorting and filtering affect only the visible sample. Empty
+numeric cells stay last in both directions. A successful refresh keeps the
+filter and order for the same file and columns. Switching files or changing
+columns resets them. The first row is treated as a header. Check **Sample**
+and the byte range before interpreting counts. Invalid rows may leave only
+the source. R, R Markdown and Quarto open as read-only source. See
+[file formats](plugins.md#csv-tsv-and-analysis-scripts).
 
 Transfers keep running when you switch file tabs, hosts or pages.
 The **Transfers** dock lists each one until you clear it. Collapse the dock

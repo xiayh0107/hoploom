@@ -52,24 +52,34 @@ const paths: Record<string, ReactNode> = {
 export function Icon({name, size = 16}: {name: string; size?: number}) {
   return <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">{paths[name] || paths.file}</svg>;
 }
+function dialogControls(node: HTMLElement) {
+  return [...node.querySelectorAll<HTMLElement>('button:enabled,input:enabled,select:enabled,textarea:enabled,a[href],[tabindex="0"]')]
+    .filter(control => control.tabIndex >= 0 && !control.closest('[hidden],[inert]'));
+}
+
+export function cycleDialogFocus(node: HTMLElement, event: KeyboardEvent) {
+  if (event.key !== 'Tab') return;
+  const controls = dialogControls(node);
+  const first = controls[0], last = controls.at(-1);
+  const active = document.activeElement;
+  if (!first || !node.contains(active) || (event.shiftKey ? active === first || active === node : active === last)) {
+    event.preventDefault();
+    ((event.shiftKey ? last : first) || node).focus();
+  }
+}
+
 export function Modal({title, subtitle, onClose, children, width, hideClose = false, hideHeader = false, className = ''}: {title: string; subtitle?: string; onClose: () => void; children: ReactNode; width?: number; hideClose?: boolean; hideHeader?: boolean; className?: string}) {
   const ref = useRef<HTMLDivElement>(null), id = useId(), close = useRef(onClose);
   close.current = onClose;
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
     const node = ref.current!;
-    const focusables = () => [...node.querySelectorAll<HTMLElement>('button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),a[href],[tabindex="0"]')];
-    (node.querySelector<HTMLElement>('[data-initial-focus]') || focusables()[0] || node).focus();
+    (node.querySelector<HTMLElement>('[data-initial-focus]') || dialogControls(node)[0] || node).focus();
     const key = (event: KeyboardEvent) => {
       const dialogs=document.querySelectorAll('[role="dialog"]');
       if(dialogs[dialogs.length-1]!==node)return;
       if (event.key === 'Escape') {event.preventDefault(); close.current();}
-      if (event.key === 'Tab') {
-        const nodes = focusables(), first = nodes[0], last = nodes.at(-1);
-        if (!first) {event.preventDefault(); node.focus();}
-        else if (event.shiftKey && (document.activeElement === first || document.activeElement === node)) {event.preventDefault(); last?.focus();}
-        else if (!event.shiftKey && document.activeElement === last) {event.preventDefault(); first.focus();}
-      }
+      cycleDialogFocus(node, event);
     };
     document.addEventListener('keydown', key);
     return () => {document.removeEventListener('keydown', key); if (previous?.isConnected) previous.focus();};

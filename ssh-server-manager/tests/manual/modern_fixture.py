@@ -445,7 +445,7 @@ def fixture_environment():
         (remote / "unicode-部署.txt").write_text("Unicode fixture\n")
         (remote / "reports").mkdir()
         (remote / "reports" / "01.csv").write_bytes(
-            'sample,score\r\n"run,一",1e-6\r\n"run,二",-0.50\r\n'.encode()
+            'sample,score\r\n"run,一",1e-6\r\n"run,二",-0.50\r\ncontrol,\r\n'.encode()
         )
         (remote / "reports" / "02.R").write_bytes(b"print('source only')\n")
         (remote / "empty").mkdir()

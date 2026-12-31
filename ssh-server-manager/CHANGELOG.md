@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Files preview
+
+- Expanded previews keep keyboard focus inside the panel. Escape clears a
+  row filter or source search, then restores the split view or returns to the file.
+- Empty cells no longer turn numeric sorting into text sorting. They stay last
+  for both ascending and descending values.
+- Refreshing a result preserves its filter and sort when the columns match.
+  Changing files or columns resets the view. A failed refresh clears old data.
+
 ## 0.14.0 — 2026-12-30
 
 ### Review remote results

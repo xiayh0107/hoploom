@@ -32,7 +32,7 @@ export default function PluginBlockRenderer({blocks, variant = 'card'}: Props) {
   if (!items.length) return <p className="muted">No output blocks returned.</p>;
   return <div className={`plugin-blocks plugin-blocks-${variant}`}>
     {items.map((item, index) => item.kind === 'result'
-      ? <TableBlockView key={`result-${index}`} block={item.table} source={item.source} variant={variant}/>
+      ? <TableBlockView key={`result-${index}-${JSON.stringify(item.table.columns)}`} block={item.table} source={item.source} variant={variant}/>
       : item.kind === 'markdown_pair'
       ? <MarkdownBlockView key={`md-pair-${index}`} block={item.markdown} source={item.source} variant={variant}/>
       : <BlockCard key={`${item.block.kind}-${index}`} block={item.block} variant={variant}/>)}
@@ -95,12 +95,15 @@ function TableBlockView({block, variant, source}: {
     const matched = q ? block.rows.filter(row => row.some(cell => cell.toLocaleLowerCase().includes(q))) : [...block.rows];
     if (sortCol !== null) {
       // Use one comparison per column. Mixed labels keep their natural order.
-      const numeric = source && block.rows.every(row =>
-        /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(row[sortCol]) && Number.isFinite(Number(row[sortCol])));
-      const integers = source && block.rows.every(row => /^[+-]?\d+$/.test(row[sortCol]));
+      const values = source ? block.rows.map(row => row[sortCol]?.trim()).filter(Boolean) : [];
+      const integers = values.length > 0 && values.every(value => /^[+-]?\d+$/.test(value));
+      const numeric = integers || (values.length > 0 && values.every(value =>
+        /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(value) && Number.isFinite(Number(value))));
       matched.sort((a, b) => {
         const left = a[sortCol] || '';
         const right = b[sortCol] || '';
+        // Keep missing values at the bottom in either direction.
+        if (numeric && (!left.trim() || !right.trim())) return Number(!left.trim()) - Number(!right.trim());
         // IDs can exceed Number.MAX_SAFE_INTEGER. Only the sign of this difference matters.
         const order = integers ? Number(BigInt(left) - BigInt(right))
           : numeric ? Number(left) - Number(right)
@@ -138,7 +141,14 @@ function TableBlockView({block, variant, source}: {
       {modeSwitch || (block.title ? <h4 className="plugin-block-title">{block.title}</h4> : <span/>)}
       {(source || block.rows.length > 3) && <label className="plugin-table-filter">
         <Icon name="search" size={12}/>
-        <input ref={filterInput} onKeyDown={event => {if (event.key === 'Escape') setFilter('');}} aria-label={`Filter ${block.title || 'table'}`} placeholder="Filter rows" value={filter} onChange={event => setFilter(event.target.value)}/>
+        <input ref={filterInput} aria-label={`Filter ${block.title || 'table'}`} placeholder="Filter rows"
+          value={filter} onChange={event => setFilter(event.target.value)}
+          onKeyDown={event => {
+            if (event.key === 'Escape' && filter && !event.nativeEvent.isComposing) {
+              event.stopPropagation();
+              setFilter('');
+            }
+          }}/>
       </label>}
     </div>
     <div className={`table-wrap plugin-table-wrap${variant === 'pane' ? ' plugin-table-fill' : ''}`}>
@@ -290,7 +300,7 @@ function CodeBlockView({block, variant, modeSwitch}: {
             onChange={event => setFindQuery(event.target.value)}
             onKeyDown={event => {
               if (event.key === 'Enter') {event.preventDefault(); stepMatch(event.shiftKey ? -1 : 1);}
-              else if (event.key === 'Escape' && findQuery) {event.stopPropagation(); setFindQuery('');}
+              else if (event.key === 'Escape' && findQuery && !event.nativeEvent.isComposing) {event.stopPropagation(); setFindQuery('');}
             }}
           />
           {trimmedQuery && <span className="plugin-find-count" role="status">

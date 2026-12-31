@@ -3,7 +3,7 @@ import {api, ApiError, json, segment} from '../api';
 import {useDialogState, usePreference} from '../hooks';
 import type {Credential, DirectoryEnrichment, DirectoryEnrichmentEntry, DirectoryEntry, DirectoryListing, FilePreviewMatch, Host, PluginResolution, PluginViewResponse, RuntimeInfo, SavedPath} from '../types';
 import {enqueueDownload, enqueueUpload, filenameValid, joinRemote, onUploaded, useDownloading} from '../transfers';
-import {Badge, Button, EmptyState, ErrorNotice, Icon, Modal, formatBytes as bytes, relativeDate} from '../ui';
+import {Badge, Button, EmptyState, ErrorNotice, Icon, Modal, cycleDialogFocus, formatBytes as bytes, relativeDate} from '../ui';
 import {clearConnectionIdentities, connectionIdentities, FolderCache} from './folderCache';
 import './files.css';
 
@@ -159,14 +159,21 @@ export default function FilesPage({hosts, credentials = noCredentials, runtime, 
     closePreview();
     (target || document.getElementById('files-content'))?.focus();
   }
+  function restoreSplitView() {
+    setPreviewExpanded(false);
+    drawer.current?.querySelector<HTMLButtonElement>('[data-expand-preview]')?.focus();
+  }
   useEffect(() => {
     if (!preview) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || document.querySelector('.modal-backdrop')) return;
-      const target = event.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) return;
+      if (event.defaultPrevented || event.isComposing || document.querySelector('.modal-backdrop')) return;
+      if (previewExpanded && drawer.current) cycleDialogFocus(drawer.current, event);
+      if (event.key !== 'Escape' || event.repeat) return;
+      const target = event.target;
+      if (target instanceof HTMLSelectElement || target instanceof HTMLTextAreaElement) return;
+      if (target instanceof HTMLInputElement && (!drawer.current?.contains(target) || target.value)) return;
       event.preventDefault();
-      if (previewExpanded) setPreviewExpanded(false);
+      if (previewExpanded) restoreSplitView();
       else dismissPreview();
     };
     window.addEventListener('keydown', onKey);
@@ -193,7 +200,7 @@ export default function FilesPage({hosts, credentials = noCredentials, runtime, 
     window.addEventListener('pointercancel', onUp);
   }
 
-  function openPreview(entry: DirectoryEntry, options: {pluginKey?: string; operation?: string; offset?: number; maxBytes?: number; keepMatches?: FilePreviewMatch[]} = {}) {
+  function openPreview(entry: DirectoryEntry, options: {pluginKey?: string; operation?: string; offset?: number; maxBytes?: number; refresh?: boolean; keepMatches?: FilePreviewMatch[]} = {}) {
     if (!host || entry.type !== 'file') return;
     if (entry.path !== preview?.path) {
       setCopiedPath(false);
@@ -210,6 +217,9 @@ export default function FilesPage({hosts, credentials = noCredentials, runtime, 
       pluginKey: options.pluginKey, operation: options.operation,
       offset: options.offset, maxBytes: options.maxBytes,
       loading: true, matches: existingMatches,
+      // A refresh can reuse the hidden viewer's controls for this exact read.
+      // A different file, range or plugin must mount a fresh viewer.
+      response: options.refresh && preview?.path === entry.path ? preview.response : undefined,
     });
     const body: Record<string, unknown> = {path: entry.path};
     if (options.pluginKey) body.plugin_key = options.pluginKey;
@@ -232,7 +242,7 @@ export default function FilesPage({hosts, credentials = noCredentials, runtime, 
       .catch(error => {
         if (!mounted.current || seq !== previewSequence.current) return;
         if (isAbort(error)) return;
-        setPreview(previous => previous && previous.path === entry.path ? {...previous, loading: false, error} : previous);
+        setPreview(previous => previous && previous.path === entry.path ? {...previous, loading: false, error, response: undefined} : previous);
       });
     if (!existingMatches.length) {
       api<PluginResolution>('/plugins/resolve', {...json('POST', {filename: entry.name, size_bytes: entry.size}), signal: controller.signal})
@@ -585,8 +595,9 @@ export default function FilesPage({hosts, credentials = noCredentials, runtime, 
           const showControls = preview.matches.length > 1 || ops.length >= 2;
           const drawerStyle = previewExpanded ? undefined : ({'--preview-width': `${previewWidth}px`} as CSSProperties);
           return <>
-            {previewExpanded && <div className="files-preview-scrim" onMouseDown={() => setPreviewExpanded(false)} aria-hidden="true"/>}
-            <aside ref={drawer} tabIndex={-1} className={`files-preview-drawer${previewExpanded ? ' expanded' : ''}`} style={drawerStyle} aria-label={`File preview ${preview.name}`}>
+            {previewExpanded && <div className="files-preview-scrim" onMouseDown={event => {event.preventDefault(); restoreSplitView();}} aria-hidden="true"/>}
+            <aside ref={drawer} tabIndex={-1} role={previewExpanded ? 'dialog' : undefined}
+              aria-modal={previewExpanded || undefined} className={`files-preview-drawer${previewExpanded ? ' expanded' : ''}`} style={drawerStyle} aria-label={`File preview ${preview.name}`}>
               {!previewExpanded && <div className="files-preview-resizer" role="separator" aria-orientation="vertical" aria-label="Resize preview panel" title="Drag to resize" onPointerDown={startResizePreview}/>}
               <header className="files-preview-head">
                 <div className="files-preview-title" title={preview.path}>
@@ -602,8 +613,8 @@ export default function FilesPage({hosts, credentials = noCredentials, runtime, 
                   {preview.loading && <Button variant="ghost" onClick={dismissPreview}>Cancel</Button>}
                   <Button variant="ghost" className={showPreviewDetails ? 'pressed' : ''} aria-pressed={showPreviewDetails} aria-label="File details" title="File details" onClick={() => setShowPreviewDetails(v => !v)}><Icon name="info" size={14}/></Button>
                   {canDownloadPreview && <Button variant="ghost" aria-label={`Download previewed ${preview.name}`} title="Download file" disabled={downloading(host.id, preview.path)} onClick={() => getFile(previewEntry)}><Icon name="download" size={14}/></Button>}
-                  <Button variant="ghost" aria-pressed={previewExpanded} aria-label={previewExpanded ? 'Restore split preview' : 'Expand preview'} title={previewExpanded ? 'Restore split view (Esc)' : 'Expand preview'} onClick={() => setPreviewExpanded(v => !v)}><Icon name={previewExpanded ? 'collapse' : 'expand'} size={14}/></Button>
-                  <Button variant="ghost" aria-label="Refresh preview" title="Refresh preview" disabled={preview.loading} onClick={() => openPreview(previewEntry, {pluginKey: preview.pluginKey, operation: preview.operation, offset: preview.offset, maxBytes: preview.maxBytes, keepMatches: preview.matches})}><Icon name="refresh" size={14}/></Button>
+                  <Button variant="ghost" data-expand-preview aria-pressed={previewExpanded} aria-label={previewExpanded ? 'Restore split preview' : 'Expand preview'} title={previewExpanded ? 'Restore split view (Esc)' : 'Expand preview'} onClick={event => {event.currentTarget.focus(); setPreviewExpanded(v => !v);}}><Icon name={previewExpanded ? 'collapse' : 'expand'} size={14}/></Button>
+                  <Button variant="ghost" aria-label="Refresh preview" title="Refresh preview" disabled={preview.loading} onClick={() => openPreview(previewEntry, {refresh: true, pluginKey: preview.pluginKey, operation: preview.operation, offset: preview.offset, maxBytes: preview.maxBytes, keepMatches: preview.matches})}><Icon name="refresh" size={14}/></Button>
                   <Button variant="ghost" aria-label="Close preview" title="Close preview" onClick={dismissPreview}><Icon name="close" size={14}/></Button>
                 </div>
               </header>
@@ -641,7 +652,7 @@ export default function FilesPage({hosts, credentials = noCredentials, runtime, 
               <div className="files-preview-body">
                 <ErrorNotice error={preview.error}/>
                 {preview.loading && <div className="files-loading" role="status">Loading preview…</div>}
-                {preview.response && <div className="files-preview-content">
+                {preview.response && <div className="files-preview-content" hidden={preview.loading}>
                   <Suspense fallback={<p className="muted">Rendering preview…</p>}>
                     <PluginBlockRenderer key={preview.path} blocks={contentBlocks} variant="pane"/>
                   </Suspense>
