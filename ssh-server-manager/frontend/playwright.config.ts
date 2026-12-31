@@ -16,6 +16,7 @@ export default defineConfig({
   },
   projects: [
     {name: 'smoke', testMatch: 'smoke.spec.ts', use: {...devices['Desktop Chrome'], viewport: {width: 1440, height: 900}}},
+    {name: 'webkit', testMatch: 'smoke.spec.ts', grep: /@webkit/, use: {browserName: 'webkit'}},
     {name: 'ssh', testMatch: 'ssh.spec.ts', use: {...devices['Desktop Chrome'], viewport: {width: 1440, height: 900}, trace: 'off', screenshot: 'off', video: 'off'}},
   ],
   webServer: {

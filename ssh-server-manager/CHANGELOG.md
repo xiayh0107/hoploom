@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- On WebKit, closing a dialog opened with a pointer now returns keyboard
+  focus to its button, including when another dialog is underneath.
+
 ### Files preview
 
 - Expanded previews keep keyboard focus inside the panel. Escape clears a

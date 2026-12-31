@@ -1056,7 +1056,7 @@ test(`all six views at ${width}px use the v1 contract and local host details sta
   assertClean(state);
 });
 
-test(`key dialogs at ${width}px contain keyboard focus and close with Escape`, async ({page}, info) => {
+test(`key dialogs at ${width}px contain keyboard focus and close with Escape`, {tag: '@webkit'}, async ({page}, info) => {
   const state = await mockApi(page);
   await page.setViewportSize({width, height: 900});
   await page.goto('/assets/');
@@ -1431,7 +1431,7 @@ for (const width of [390, 1440]) test(`review adjacent results and return to the
   assertClean(state);
 });
 
-for (const width of [390, 844, 1440]) test(`result tables at ${width}px keep filters local and recover after a failed read`, async ({page}, info) => {
+for (const width of [390, 844, 1440]) test(`result tables at ${width}px keep filters local and recover after a failed read`, {tag: '@webkit'}, async ({page}, info) => {
   const landscape = width === 844;
   await page.setViewportSize({width, height: landscape ? 390 : 900});
   await page.emulateMedia({colorScheme: width === 390 ? 'dark' : 'light', reducedMotion: 'reduce'});
@@ -1510,7 +1510,7 @@ async function openScorePreview(page: Page) {
   return {first, state, reads};
 }
 
-test('expanded file preview keeps Tab and Shift+Tab inside the preview', async ({page}) => {
+test('expanded file preview keeps Tab and Shift+Tab inside the preview', {tag: '@webkit'}, async ({page}) => {
   const {first, state, reads} = await openScorePreview(page);
   await page.getByRole('button', {name:'Expand preview'}).click();
   const start = page.getByRole('button', {name:'File details'});
@@ -1529,7 +1529,7 @@ test('expanded file preview keeps Tab and Shift+Tab inside the preview', async (
   assertClean(state);
 });
 
-test('Escape clears a preview search before restoring the split view or returning to the file', async ({page}) => {
+test('Escape clears a preview search before restoring the split view or returning to the file', {tag: '@webkit'}, async ({page}) => {
   const {first, state, reads} = await openScorePreview(page);
   const filter = page.getByLabel('Filter CSV');
   await filter.fill('trial');
@@ -1553,7 +1553,7 @@ test('Escape clears a preview search before restoring the split view or returnin
   assertClean(state);
 });
 
-test('numeric samples with blank cells keep their ordering and filter on a same-file refresh', async ({page}) => {
+test('numeric samples with blank cells keep their ordering and filter on a same-file refresh', {tag: '@webkit'}, async ({page}) => {
   const {state, reads} = await openScorePreview(page);
   const table = page.getByRole('table', {name:'CSV'});
   const scores = table.locator('tbody td:last-child');
@@ -1573,7 +1573,7 @@ test('numeric samples with blank cells keep their ordering and filter on a same-
   assertClean(state);
 });
 
-test('refresh hides stale results while loading and drops them if the read fails', async ({page}) => {
+test('refresh hides stale results while loading and drops them if the read fails', {tag: '@webkit'}, async ({page}) => {
   const {state, reads} = await openScorePreview(page);
   const refresh = page.getByRole('button', {name:'Refresh preview'});
   const table = page.getByRole('table', {name:'CSV'});

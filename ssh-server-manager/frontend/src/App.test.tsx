@@ -30,6 +30,21 @@ beforeEach(() => {
   vi.stubGlobal('matchMedia', () => ({matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn()}));
 });
 
+it('focuses a pointer-activated button before a dialog can record its return target', async () => {
+  mocked.mockImplementation(async path => path === '/runtime' ? runtime : path === '/hosts' ? [host()] : path === '/hosts/host-a' ? host() : []);
+  render(<App/>);
+  const opener = await screen.findByRole('button', {name:'Refresh one host'});
+  const other = screen.getByRole('button', {name:'Refresh shared snapshots'});
+  other.focus();
+  // As in WebKit, a click here does not automatically move focus to the button.
+  let focusedOnClick = false;
+  opener.addEventListener('click', () => {focusedOnClick = document.activeElement === opener;}, {once:true});
+  await act(async () => {fireEvent.click(opener, {detail:1});});
+  expect(focusedOnClick).toBe(true);
+  await act(async () => {fireEvent.click(other, {detail:0});});
+  expect(opener).toHaveFocus();
+});
+
 it('refreshes only affected hosts and coalesces identical requests in the same turn', async () => {
   const original = host({alias: 'initial'});
   mocked.mockImplementation(async path => path === '/runtime' ? runtime : path === '/hosts' ? [original] : path === '/credentials' ? [credential()] : path === '/hosts/host-a' ? {...original, alias: 'updated'} : undefined);

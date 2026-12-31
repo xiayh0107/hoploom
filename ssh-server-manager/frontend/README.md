@@ -54,14 +54,15 @@ storage.
 
 ## Browser acceptance
 
-Install the Python test extra with `../scripts/bootstrap` (from this directory)
-and Chromium before running browser tests. On Windows, use
-`..\scripts\bootstrap.cmd` and `.venv\Scripts\python.exe` for Python commands.
+Install the Python test extra with `../scripts/bootstrap --dev` (from this directory)
+and the Playwright browsers before running browser tests. On Windows, use
+`..\scripts\bootstrap.cmd --dev` and `.venv\Scripts\python.exe` for Python commands.
 From `ssh-server-manager/`:
 
 ```sh
-npm exec --prefix frontend playwright -- install chromium
+npm exec --prefix frontend playwright -- install chromium webkit
 npm run e2e --prefix frontend -- --project=smoke
+npm run e2e --prefix frontend -- --project=webkit
 npm run e2e --prefix frontend -- --project=ssh
 ```
 
@@ -71,6 +72,11 @@ screenshots. Its Vite server is started automatically; it is not a proxy to a
 developer's running UI. For manual testing of the actual API, rebuild the assets
 and use the disposable fixtures described in
 [`../tests/manual/README.md`](../tests/manual/README.md).
+
+The WebKit project runs the smoke tests tagged `@webkit` with the same
+synthetic data. They check keyboard focus in nested dialogs and expanded
+previews, Escape behavior, numeric sorting and same-file refreshes. CI runs
+all three projects with `npm run e2e` from this directory.
 
 The SSH project starts a real loopback SSH/SFTP fixture using Paramiko from the
 Python test extra and the system OpenSSH client. It uses temporary databases,
